@@ -1,0 +1,167 @@
+{
+  "id": "smoke-simulation",
+  "name": "Smoke Simulation",
+  "version": "1.0.0",
+  "author": "MeshForge Studio",
+  "description": "GPU-friendly soft-particle smoke emitter with procedural puff texture, curl turbulence, buoyancy, wind, and lifetime controls.",
+  "entry": "main.js",
+  "permissions": ["scene", "simulation", "ui", "mcp"],
+  "uiPanel": [
+    {
+      "id": "sec_emitters",
+      "type": "section",
+      "label": "Smoke Emitters"
+    },
+    {
+      "id": "spawn_emitter",
+      "type": "button",
+      "label": "Spawn Smoke Emitter",
+      "action": "spawn_emitter"
+    },
+    {
+      "id": "attach_emitter",
+      "type": "button",
+      "label": "Attach to Selected Object",
+      "action": "attach_emitter"
+    },
+    {
+      "id": "clear_emitters",
+      "type": "button",
+      "label": "Clear All Emitters",
+      "action": "clear_emitters"
+    },
+    {
+      "id": "sec_params",
+      "type": "section",
+      "label": "Smoke Physics & Appearance"
+    },
+    {
+      "id": "density",
+      "type": "slider",
+      "label": "Density / Spawn Rate",
+      "action": "set_density",
+      "min": 0.1,
+      "max": 3.0,
+      "step": 0.1,
+      "default": 1.0
+    },
+    {
+      "id": "buoyancy",
+      "type": "slider",
+      "label": "Buoyancy (Rise Speed)",
+      "action": "set_buoyancy",
+      "min": 0.1,
+      "max": 3.5,
+      "step": 0.1,
+      "default": 1.1
+    },
+    {
+      "id": "turbulence",
+      "type": "slider",
+      "label": "Curl Turbulence",
+      "action": "set_turbulence",
+      "min": 0.0,
+      "max": 2.5,
+      "step": 0.05,
+      "default": 0.65
+    },
+    {
+      "id": "wind_x",
+      "type": "slider",
+      "label": "Wind X",
+      "action": "set_wind_x",
+      "min": -2.5,
+      "max": 2.5,
+      "step": 0.1,
+      "default": 0.2
+    },
+    {
+      "id": "wind_z",
+      "type": "slider",
+      "label": "Wind Z",
+      "action": "set_wind_z",
+      "min": -2.5,
+      "max": 2.5,
+      "step": 0.1,
+      "default": 0.0
+    },
+    {
+      "id": "lifetime",
+      "type": "slider",
+      "label": "Particle Lifetime (s)",
+      "action": "set_lifetime",
+      "min": 0.8,
+      "max": 6.0,
+      "step": 0.1,
+      "default": 2.8
+    },
+    {
+      "id": "color",
+      "type": "color",
+      "label": "Smoke Color",
+      "action": "set_color",
+      "default": "#CBD5E1"
+    },
+    {
+      "id": "sim_running",
+      "type": "toggle",
+      "label": "Simulation Running",
+      "action": "toggle_sim",
+      "default": true
+    },
+    {
+      "id": "reset_smoke",
+      "type": "button",
+      "label": "Reset Smoke",
+      "action": "reset_smoke"
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "mod_smoke_add_emitter",
+      "description": "Spawns a GPU-friendly soft-particle smoke emitter either at a custom world position [x,y,z] or attached to an existing scene object.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "position": {
+            "description": "World spawn position {x,y,z} or [x,y,z]. Defaults to [0, 0.5, 0].",
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "z": { "type": "number" }
+            }
+          },
+          "attach_to_object_id": {
+            "type": "string",
+            "description": "Optional scene object ID to attach the smoke emitter to."
+          },
+          "color": {
+            "type": "string",
+            "description": "Optional hex color for smoke, e.g. #D1D5DB or #FF7B29."
+          },
+          "density": {
+            "type": "number",
+            "description": "Spawn density multiplier (0.1 to 3.0)."
+          }
+        }
+      }
+    },
+    {
+      "name": "mod_smoke_configure",
+      "description": "Configures active smoke simulation parameters: density, buoyancy, turbulence, wind_x, wind_z, lifetime, and smoke color hex.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "density": { "type": "number", "description": "Spawn rate multiplier (0.1..3.0)." },
+          "buoyancy": { "type": "number", "description": "Upward rise velocity (0.1..3.5)." },
+          "turbulence": { "type": "number", "description": "Curl turbulence amplitude (0.0..2.5)." },
+          "wind_x": { "type": "number", "description": "Horizontal wind on X axis (-2.5..2.5)." },
+          "wind_z": { "type": "number", "description": "Horizontal wind on Z axis (-2.5..2.5)." },
+          "lifetime": { "type": "number", "description": "Particle lifetime in seconds (0.8..6.0)." },
+          "color": { "type": "string", "description": "Hex smoke tint color, e.g. #CBD5E1." },
+          "clear": { "type": "boolean", "description": "If true, removes all active smoke emitters." }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "MeshForge",
+  "description": "Lightweight Blender-inspired offline 3D modeling studio for Android with Three.js viewport, SceneCommandBus, and Object Mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

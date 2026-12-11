@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>MeshForge 3D Viewport</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewport-root">
+    <canvas id="webgl-canvas"></canvas>
+    <div id="vfx-impact-overlay" aria-hidden="true"></div>
+    <div id="axis-gizmo-container" aria-label="3D View Navigation Gizmo">
+      <canvas id="axis-gizmo-canvas"></canvas>
+    </div>
+  </div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

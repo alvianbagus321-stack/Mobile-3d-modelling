@@ -1,0 +1,77 @@
+{
+  "id": "starter-mod",
+  "name": "Starter Orbit Ring",
+  "version": "1.0.0",
+  "author": "MeshForge Community",
+  "description": "Minimal starter template demonstrating ModAPI scene objects, Global Simulation Clock, declarative uiPanel controls, and dynamic MCP tools.",
+  "entry": "main.js",
+  "permissions": ["scene", "materials", "simulation", "ui", "mcp"],
+  "uiPanel": [
+    {
+      "id": "sec_orbit",
+      "type": "section",
+      "label": "Starter Orbit Ring"
+    },
+    {
+      "id": "spawn_ring",
+      "type": "button",
+      "label": "Spawn / Reset Orbit Ring",
+      "action": "spawn_ring"
+    },
+    {
+      "id": "clear_ring",
+      "type": "button",
+      "label": "Remove Orbit Ring",
+      "action": "clear_ring"
+    },
+    {
+      "id": "orbit_speed",
+      "type": "slider",
+      "label": "Orbit Speed",
+      "action": "set_speed",
+      "min": 0.1,
+      "max": 5.0,
+      "step": 0.1,
+      "default": 1.2
+    },
+    {
+      "id": "ring_radius",
+      "type": "slider",
+      "label": "Ring Radius",
+      "action": "set_radius",
+      "min": 0.5,
+      "max": 4.0,
+      "step": 0.1,
+      "default": 1.6
+    },
+    {
+      "id": "ring_wireframe",
+      "type": "toggle",
+      "label": "Wireframe Style",
+      "action": "set_wireframe",
+      "default": false
+    },
+    {
+      "id": "ring_color",
+      "type": "color",
+      "label": "Ring Accent Color",
+      "action": "set_color",
+      "default": "#22D3EE"
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "mod_starter_spawn_ring",
+      "description": "Spawn or update an animated orbital ring around the selected object or world origin.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "radius": { "type": "number", "description": "Ring radius in meters (default 1.6)" },
+          "speed": { "type": "number", "description": "Angular orbit speed (default 1.2)" },
+          "color": { "type": "string", "description": "Hex color (e.g., #22D3EE)" },
+          "wireframe": { "type": "boolean", "description": "Render ring in wireframe mode" }
+        }
+      }
+    }
+  ]
+}

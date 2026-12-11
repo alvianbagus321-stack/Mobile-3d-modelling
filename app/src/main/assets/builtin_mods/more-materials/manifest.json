@@ -1,0 +1,92 @@
+{
+  "id": "more-materials",
+  "name": "More Materials Library",
+  "version": "1.0.0",
+  "author": "MeshForge Studio",
+  "description": "Adds 8 procedural PBR and animated GLSL shader material presets (Clear Glass, Animated Lava, Toon Cel, Sci-Fi Hologram, Ocean Water, Brushed Metal, Procedural Wood, Procedural Marble) to Material Editor and MCP.",
+  "entry": "main.js",
+  "permissions": ["materials", "simulation", "ui", "mcp"],
+  "uiPanel": [
+    {
+      "id": "sec_presets",
+      "type": "section",
+      "label": "Apply Shader / Procedural Material"
+    },
+    {
+      "id": "selected_preset",
+      "type": "dropdown",
+      "label": "Material Preset",
+      "action": "select_preset",
+      "default": "animated_lava",
+      "options": [
+        { "value": "clear_glass", "label": "Clear Glass" },
+        { "value": "animated_lava", "label": "Animated Lava (GLSL)" },
+        { "value": "toon_cel", "label": "Toon / Cel-Shading" },
+        { "value": "scifi_hologram", "label": "Sci-Fi Hologram (GLSL)" },
+        { "value": "ocean_water", "label": "Ocean Water (GLSL)" },
+        { "value": "brushed_metal", "label": "Brushed Metal" },
+        { "value": "procedural_wood", "label": "Procedural Wood" },
+        { "value": "procedural_marble", "label": "Procedural Marble" }
+      ]
+    },
+    {
+      "id": "apply_selected",
+      "type": "button",
+      "label": "Apply Selected Preset",
+      "action": "apply_selected_preset"
+    },
+    {
+      "id": "sec_quick",
+      "type": "section",
+      "label": "One-Tap Shaders"
+    },
+    {
+      "id": "quick_lava",
+      "type": "button",
+      "label": "Animated Lava",
+      "action": "apply_animated_lava"
+    },
+    {
+      "id": "quick_glass",
+      "type": "button",
+      "label": "Clear Glass",
+      "action": "apply_clear_glass"
+    },
+    {
+      "id": "quick_hologram",
+      "type": "button",
+      "label": "Sci-Fi Hologram",
+      "action": "apply_scifi_hologram"
+    },
+    {
+      "id": "quick_toon",
+      "type": "button",
+      "label": "Toon / Cel-Shading",
+      "action": "apply_toon_cel"
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "mod_materials_apply_preset",
+      "description": "Applies one of the 8 advanced PBR or animated GLSL shader presets from More Materials Library to a mesh object: 'Clear Glass', 'Animated Lava', 'Toon / Cel-Shading', 'Sci-Fi Hologram', 'Ocean Water', 'Brushed Metal', 'Procedural Wood', or 'Procedural Marble'.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "description": "Target mesh object ID (defaults to currently active object)."
+          },
+          "preset": {
+            "type": "string",
+            "description": "Preset ID or display name (e.g. 'Animated Lava', 'Clear Glass', 'Sci-Fi Hologram', 'Toon / Cel-Shading', 'Ocean Water', 'Brushed Metal', 'Procedural Wood', 'Procedural Marble')."
+          },
+          "tint_hex": {
+            "type": "string",
+            "description": "Optional hex color override for tintable presets."
+          }
+        },
+        "required": ["preset"]
+      }
+    }
+  ]
+}

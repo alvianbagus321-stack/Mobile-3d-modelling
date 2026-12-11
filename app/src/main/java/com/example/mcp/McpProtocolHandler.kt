@@ -1,0 +1,279 @@
+package com.example.mcp
+
+import com.example.mods.ModMcpToolSchema
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+
+data class McpHttpResponse(
+    val statusCode: Int,
+    val body: JsonObject? = null
+)
+
+/**
+ * Abstraction over tool & resource execution so McpProtocolHandler can be tested
+ * cleanly on the JVM without requiring a live Android WebView.
+ */
+interface McpExecutionPort {
+    fun getActiveModTools(): List<ModMcpToolSchema>
+    suspend fun executeTool(toolName: String, args: JsonObject): McpToolExecutionResult
+    suspend fun readCurrentSceneJson(): Result<String>
+    suspend fun readInstalledModsJson(): Result<String>
+}
+
+/**
+ * Stateless MCP Streamable HTTP (JSON-RPC 2.0) protocol handler.
+ * Supports: initialize, notifications/initialized, ping, tools/list (core + active mod tools),
+ * tools/call (core + mod tools), resources/list, and resources/read (scene://current/json, mods://installed/json).
+ */
+class McpProtocolHandler(
+    private val toolExecutor: McpExecutionPort
+) {
+    private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = false }
+
+    suspend fun handleRequestBody(rawBody: String): McpHttpResponse {
+        val startMs = System.currentTimeMillis()
+        val parsed = runCatching { jsonParser.parseToJsonElement(rawBody) }.getOrNull() as? JsonObject
+            ?: return McpHttpResponse(
+                statusCode = 400,
+                body = jsonRpcError(JsonNull, -32700, "Parse error: expected valid JSON-RPC 2.0 object")
+            )
+
+        val jsonrpcVersion = (parsed["jsonrpc"] as? JsonPrimitive)?.content
+        if (jsonrpcVersion != null && jsonrpcVersion != "2.0") {
+            return McpHttpResponse(
+                statusCode = 400,
+                body = jsonRpcError(parsed["id"] ?: JsonNull, -32600, "Invalid Request: 'jsonrpc' must be '2.0'")
+            )
+        }
+
+        val idElement: JsonElement? = parsed["id"]
+        val method = (parsed["method"] as? JsonPrimitive)?.content
+            ?: return McpHttpResponse(
+                statusCode = 400,
+                body = jsonRpcError(idElement ?: JsonNull, -32600, "Invalid Request: missing 'method'")
+            )
+        val params = (parsed["params"] as? JsonObject) ?: JsonObject(emptyMap())
+
+        // MCP Notifications (no response body required; Streamable HTTP returns 202 Accepted)
+        if (method == "notifications/initialized" || method.startsWith("notifications/")) {
+            val elapsed = System.currentTimeMillis() - startMs
+            McpRuntimeCoordinator.appendLog(
+                method = method,
+                toolName = null,
+                success = true,
+                durationMs = elapsed,
+                summary = "Notification acknowledged"
+            )
+            return McpHttpResponse(statusCode = 202, body = null)
+        }
+
+        val responseId = idElement ?: JsonNull
+
+        return when (method) {
+            "initialize" -> {
+                val result = buildJsonObject {
+                    put("protocolVersion", McpToolSchemas.PROTOCOL_VERSION)
+                    putJsonObject("capabilities") {
+                        putJsonObject("tools") { put("listChanged", true) }
+                        putJsonObject("resources") {
+                            put("subscribe", false)
+                            put("listChanged", true)
+                        }
+                    }
+                    putJsonObject("serverInfo") {
+                        put("name", McpToolSchemas.SERVER_NAME)
+                        put("version", McpToolSchemas.SERVER_VERSION)
+                    }
+                }
+                val elapsed = System.currentTimeMillis() - startMs
+                McpRuntimeCoordinator.appendLog(
+                    method = "initialize",
+                    toolName = null,
+                    success = true,
+                    durationMs = elapsed,
+                    summary = "Handshake ${McpToolSchemas.PROTOCOL_VERSION}"
+                )
+                McpHttpResponse(200, jsonRpcSuccess(responseId, result))
+            }
+
+            "ping" -> {
+                McpHttpResponse(200, jsonRpcSuccess(responseId, buildJsonObject {}))
+            }
+
+            "tools/list" -> {
+                val dynamicModTools = toolExecutor.getActiveModTools()
+                val toolsArray = McpToolSchemas.buildToolsList(dynamicModTools)
+                val result = buildJsonObject {
+                    put("tools", toolsArray)
+                }
+                val elapsed = System.currentTimeMillis() - startMs
+                McpRuntimeCoordinator.appendLog(
+                    method = "tools/list",
+                    toolName = null,
+                    success = true,
+                    durationMs = elapsed,
+                    summary = "Listed ${toolsArray.size} tools (${dynamicModTools.size} mod)"
+                )
+                McpHttpResponse(200, jsonRpcSuccess(responseId, result))
+            }
+
+            "tools/call" -> {
+                val toolName = (params["name"] as? JsonPrimitive)?.content
+                if (toolName.isNullOrBlank()) {
+                    return McpHttpResponse(
+                        statusCode = 200,
+                        body = jsonRpcError(responseId, -32602, "Invalid params: missing tool 'name'")
+                    )
+                }
+                val rawArgs = params["arguments"]
+                if (rawArgs != null && rawArgs !is JsonObject) {
+                    return McpHttpResponse(
+                        statusCode = 200,
+                        body = jsonRpcError(responseId, -32602, "Invalid params: 'arguments' must be a JSON object")
+                    )
+                }
+                val arguments = (rawArgs as? JsonObject) ?: JsonObject(emptyMap())
+                val execResult = toolExecutor.executeTool(toolName, arguments)
+                val elapsed = System.currentTimeMillis() - startMs
+
+                McpRuntimeCoordinator.appendLog(
+                    method = "tools/call",
+                    toolName = toolName,
+                    success = !execResult.isError,
+                    durationMs = elapsed,
+                    summary = execResult.summary.ifBlank { if (execResult.isError) "Error" else "OK" }
+                )
+
+                val resultObj = buildJsonObject {
+                    putJsonArray("content") {
+                        if (!execResult.imageBase64.isNullOrBlank()) {
+                            addJsonObject {
+                                put("type", "image")
+                                put("mimeType", execResult.imageMimeType ?: "image/png")
+                                put("data", execResult.imageBase64)
+                            }
+                        }
+                        addJsonObject {
+                            put("type", "text")
+                            put("text", execResult.textPayload)
+                        }
+                    }
+                    put("isError", execResult.isError)
+                }
+                McpHttpResponse(200, jsonRpcSuccess(responseId, resultObj))
+            }
+
+            "resources/list" -> {
+                val result = buildJsonObject {
+                    put("resources", McpToolSchemas.buildResourcesList())
+                }
+                val elapsed = System.currentTimeMillis() - startMs
+                McpRuntimeCoordinator.appendLog(
+                    method = "resources/list",
+                    toolName = null,
+                    success = true,
+                    durationMs = elapsed,
+                    summary = "2 resources (scene, mods)"
+                )
+                McpHttpResponse(200, jsonRpcSuccess(responseId, result))
+            }
+
+            "resources/read" -> {
+                val uri = (params["uri"] as? JsonPrimitive)?.content
+                val readResult = when (uri) {
+                    McpToolSchemas.SCENE_RESOURCE_URI -> toolExecutor.readCurrentSceneJson()
+                    McpToolSchemas.MODS_RESOURCE_URI -> toolExecutor.readInstalledModsJson()
+                    else -> {
+                        val elapsed = System.currentTimeMillis() - startMs
+                        McpRuntimeCoordinator.appendLog(
+                            method = "resources/read",
+                            toolName = uri,
+                            success = false,
+                            durationMs = elapsed,
+                            summary = "Unknown resource URI"
+                        )
+                        return McpHttpResponse(
+                            statusCode = 200,
+                            body = jsonRpcError(
+                                responseId,
+                                -32602,
+                                "Resource not found: '$uri'. Available: '${McpToolSchemas.SCENE_RESOURCE_URI}', '${McpToolSchemas.MODS_RESOURCE_URI}'."
+                            )
+                        )
+                    }
+                }
+
+                val elapsed = System.currentTimeMillis() - startMs
+                readResult.fold(
+                    onSuccess = { jsonText ->
+                        McpRuntimeCoordinator.appendLog(
+                            method = "resources/read",
+                            toolName = uri,
+                            success = true,
+                            durationMs = elapsed,
+                            summary = "${jsonText.length} chars"
+                        )
+                        val result = buildJsonObject {
+                            putJsonArray("contents") {
+                                addJsonObject {
+                                    put("uri", uri)
+                                    put("mimeType", "application/json")
+                                    put("text", jsonText)
+                                }
+                            }
+                        }
+                        McpHttpResponse(200, jsonRpcSuccess(responseId, result))
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Failed to read resource"
+                        McpRuntimeCoordinator.appendLog(
+                            method = "resources/read",
+                            toolName = uri,
+                            success = false,
+                            durationMs = elapsed,
+                            summary = msg
+                        )
+                        McpHttpResponse(200, jsonRpcError(responseId, -32000, msg))
+                    }
+                )
+            }
+
+            else -> {
+                val elapsed = System.currentTimeMillis() - startMs
+                McpRuntimeCoordinator.appendLog(
+                    method = method,
+                    toolName = null,
+                    success = false,
+                    durationMs = elapsed,
+                    summary = "Method not found"
+                )
+                McpHttpResponse(200, jsonRpcError(responseId, -32601, "Method not found: $method"))
+            }
+        }
+    }
+
+    companion object {
+        fun jsonRpcSuccess(id: JsonElement, result: JsonElement): JsonObject = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("id", id)
+            put("result", result)
+        }
+
+        fun jsonRpcError(id: JsonElement, code: Int, message: String): JsonObject = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("id", id)
+            putJsonObject("error") {
+                put("code", code)
+                put("message", message)
+            }
+        }
+    }
+}
