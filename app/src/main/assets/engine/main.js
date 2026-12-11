@@ -9,6 +9,12 @@ import { ModRuntime } from './mod_runtime.js';
 import { ViewportVisionInspector } from './visionInspector.js';
 import { AnimationEngine } from './animation_engine.js';
 import { VfxEngine } from './vfx_engine.js';
+import {
+  joinObjects,
+  csgBoolean,
+  bisectMesh,
+  separateMesh
+} from './mesh_ops_cut_merge.js';
 
 const canvas = document.getElementById('webgl-canvas');
 const gizmoCanvas = document.getElementById('axis-gizmo-canvas');
@@ -753,6 +759,13 @@ const UNDOABLE_COMMANDS = new Set([
   'edit.mergeVertices',
   'edit.setShadeSmooth',
   'edit.transformSelection',
+  'edit.loopCut',
+  'edit.knifeSplit',
+  'edit.mergeByDistance',
+  'mesh.join',
+  'mesh.boolean',
+  'mesh.bisect',
+  'mesh.separate',
   'io.importGltf',
   'io.importObj',
   'animation.configureTimeline',
@@ -880,12 +893,20 @@ async function executeSingleCommand(command, payload = {}) {
       result = await ioManager.exportGlb(payload || {});
       break;
     }
+    case 'io.exportGltf': {
+      result = await ioManager.exportGltf(payload || {});
+      break;
+    }
     case 'io.exportAnimatedGlb': {
       result = await ioManager.exportGlb({ ...(payload || {}), includeAnimations: true });
       break;
     }
     case 'io.exportObj': {
-      result = ioManager.exportObj();
+      result = ioManager.exportObj(payload || {});
+      break;
+    }
+    case 'io.exportStl': {
+      result = ioManager.exportStl(payload || {});
       break;
     }
     case 'io.importGltf': {
@@ -992,6 +1013,85 @@ async function executeSingleCommand(command, payload = {}) {
         payload.scale
       );
       if (!res.ok) throw new Error(res.error);
+      mutated = true;
+      break;
+    }
+    case 'edit.setInteractiveTool': {
+      const res = editController.setInteractiveTool(payload.tool ?? null, payload);
+      if (!res.ok) throw new Error(res.error);
+      result = res;
+      break;
+    }
+    case 'edit.previewLoopCut': {
+      const res = editController.previewLoopCut(payload);
+      if (!res.ok) throw new Error(res.error);
+      result = res;
+      break;
+    }
+    case 'edit.loopCut': {
+      const res = editController.applyLoopCut(payload);
+      if (!res.ok) throw new Error(res.error);
+      result = res;
+      mutated = true;
+      break;
+    }
+    case 'edit.knifeSplit': {
+      const res = editController.applyKnifeSplit(payload);
+      if (!res.ok) throw new Error(res.error);
+      result = res;
+      mutated = true;
+      break;
+    }
+    case 'edit.mergeByDistance': {
+      const res = editController.applyMergeByDistance(payload.threshold ?? 0.001);
+      if (!res.ok) throw new Error(res.error);
+      result = res;
+      mutated = Boolean(res.changed);
+      break;
+    }
+    case 'mesh.join': {
+      if (editController.active) editController.exit(true);
+      result = joinObjects(
+        sceneManager,
+        payload.targetId || payload.target_id,
+        payload.operandIds || payload.operand_ids || [],
+        payload.deleteOperands ?? payload.delete_operands ?? true,
+        payload.mergeDistanceThreshold ?? payload.merge_distance_threshold ?? null
+      );
+      mutated = true;
+      break;
+    }
+    case 'mesh.boolean': {
+      if (editController.active) editController.exit(true);
+      result = csgBoolean(
+        sceneManager,
+        payload.operation,
+        payload.targetId || payload.target_id,
+        payload.operandIds || payload.operand_ids || [],
+        payload.deleteOperands ?? payload.delete_operands ?? true,
+        payload.mergeDistanceThreshold ?? payload.merge_distance_threshold ?? null
+      );
+      mutated = true;
+      break;
+    }
+    case 'mesh.bisect': {
+      if (editController.active) editController.exit(true);
+      result = bisectMesh(
+        sceneManager,
+        payload.objectId || payload.object_id,
+        payload
+      );
+      mutated = true;
+      break;
+    }
+    case 'mesh.separate': {
+      result = separateMesh(
+        sceneManager,
+        payload.objectId || payload.object_id,
+        payload,
+        editController
+      );
+      syncTransformGizmoAttachment();
       mutated = true;
       break;
     }

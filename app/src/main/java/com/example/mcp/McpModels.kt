@@ -68,6 +68,12 @@ data class McpLogEntry(
     val summary: String
 )
 
+data class McpRequestContext(
+    val baseUrl: String,
+    val requireAuth: Boolean = false,
+    val bearerToken: String = ""
+)
+
 data class McpToolExecutionResult(
     val isError: Boolean,
     val textPayload: String,

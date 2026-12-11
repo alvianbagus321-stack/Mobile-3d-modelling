@@ -3,10 +3,13 @@ package com.example.mcp
 import android.content.Context
 import com.example.data.CommandProtocol
 import com.example.engine.SceneCommandBus
+import com.example.engine.StudioRuntimeRegistry
 import com.example.mods.ModMcpToolSchema
 import com.example.mods.ModRepository
 import com.example.service.ProjectFileService
 import com.example.service.VideoResolution
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -15,22 +18,42 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Executes all 26 core MCP tools (modeling, vision/camera, animation, rigging, VFX, export),
+ * Executes all 33 core MCP tools (modeling, cut/slice/boolean, vision/camera, animation, rigging, VFX, self-service export/download),
  * `list_and_toggle_mods`, dynamic active Mod tools, and MCP resource reads
- * (`scene://current/json`, `mods://installed/json`) through SceneCommandBus
+ * (`scene://current/json`, `mods://installed/json`, `export://{export_id}/{filename}`) through SceneCommandBus
  * so the 3D Viewport, Outliner, Timeline, Mods runtime, and Undo/Redo stack remain 100% live-synchronized.
  */
 class McpToolExecutor(
     private val appContext: Context,
     private val commandBus: SceneCommandBus,
     private val projectFileService: ProjectFileService,
-    private val modRepository: ModRepository
+    private val modRepository: ModRepository,
+    private val exportFileManager: ExportFileManager = StudioRuntimeRegistry.getExportFileManager(appContext)
 ) : McpExecutionPort {
     override fun getActiveModTools(): List<ModMcpToolSchema> = modRepository.getActiveMcpTools()
+
+    override fun listExportedResources(): List<ExportEntry> = exportFileManager.listExports()
+
+    override suspend fun readExportedResource(
+        uri: String,
+        requestContext: McpRequestContext?
+    ): Result<Pair<ExportEntry, String>> = withContext(Dispatchers.IO) {
+        val ctx = effectiveRequestContext(requestContext)
+        exportFileManager.readBinaryResource(uri) { entry ->
+            McpNetworkUtils.buildDownloadUrl(
+                baseUrl = ctx.baseUrl,
+                exportId = entry.exportId,
+                filename = entry.filename,
+                requireAuth = ctx.requireAuth,
+                bearerToken = ctx.bearerToken
+            )
+        }
+    }
 
     override suspend fun readInstalledModsJson(): Result<String> {
         val mods = modRepository.ensureInitialized(appContext)
@@ -74,18 +97,17 @@ class McpToolExecutor(
         return Result.success(output.toString(2))
     }
 
-    override suspend fun executeTool(toolName: String, args: JsonObject): McpToolExecutionResult {
-        // Allow listing mods even before WebGL viewport finishes booting
-        if (toolName == "list_and_toggle_mods") {
-            return try {
-                execListAndToggleMods(args)
-            } catch (err: Exception) {
-                McpToolExecutionResult(
-                    isError = true,
-                    textPayload = errorJson(err.message ?: "Failed to list or toggle mods"),
-                    summary = "Mod toggle error"
-                )
-            }
+    override suspend fun executeTool(
+        toolName: String,
+        args: JsonObject,
+        requestContext: McpRequestContext?
+    ): McpToolExecutionResult {
+        // Offline-capable tools that do not require WebGL viewport initialization
+        when (toolName) {
+            "list_and_toggle_mods" -> return runOfflineTool("Mod toggle error") { execListAndToggleMods(args) }
+            "list_exported_files" -> return runOfflineTool("List exports error") { execListExportedFiles(requestContext) }
+            "download_exported_file" -> return runOfflineTool("Download chunk error") { execDownloadExportedFile(args) }
+            "delete_exported_file" -> return runOfflineTool("Delete export error") { execDeleteExportedFile(args) }
         }
 
         if (!commandBus.isEngineReady.value) {
@@ -112,7 +134,7 @@ class McpToolExecutor(
                 "set_viewport_display" -> execSetViewportDisplay(args)
                 "manage_camera_bookmarks" -> execManageCameraBookmarks(args)
                 "analyze_spatial_layout" -> execAnalyzeSpatialLayout(args)
-                "export_scene" -> execExportScene(args)
+                "export_scene" -> execExportScene(args, requestContext)
                 "configure_timeline" -> execConfigureTimeline(args)
                 "set_keyframes" -> execSetKeyframes(args)
                 "apply_motion_preset" -> execApplyMotionPreset(args)
@@ -122,7 +144,11 @@ class McpToolExecutor(
                 "trigger_camera_and_screen_fx" -> execTriggerCameraAndScreenFx(args)
                 "spawn_vfx_preset" -> execSpawnVfxPreset(args)
                 "capture_animation_storyboard" -> execCaptureAnimationStoryboard(args)
-                "export_animation" -> execExportAnimation(args)
+                "export_animation" -> execExportAnimation(args, requestContext)
+                "merge_and_boolean_objects" -> execMergeAndBooleanObjects(args)
+                "cut_and_slice_mesh" -> execCutAndSliceMesh(args)
+                "separate_mesh" -> execSeparateMesh(args)
+                "export_asset" -> execExportAsset(args, requestContext)
                 else -> execDynamicModTool(toolName, args)
             }
         } catch (err: IllegalArgumentException) {
@@ -499,22 +525,45 @@ class McpToolExecutor(
         )
     }
 
-    private suspend fun execExportScene(args: JsonObject): McpToolExecutionResult {
+    private suspend fun execExportScene(
+        args: JsonObject,
+        requestContext: McpRequestContext?
+    ): McpToolExecutionResult {
         val format = args.str("format")?.lowercase()
             ?: throw IllegalArgumentException("'format' is required (glb, obj, or pblend)")
         val filename = args.str("filename") ?: "mcp_scene_${System.currentTimeMillis()}"
-        val fileResult = projectFileService.exportToLocalFile(appContext, format, filename)
-        if (!fileResult.ok) {
-            return McpToolExecutionResult(true, errorJson(fileResult.message), summary = fileResult.message)
+        val entry = projectFileService.exportManagedAsset(
+            context = appContext,
+            exportFileManager = exportFileManager,
+            format = format,
+            filename = filename
+        ).getOrElse { err ->
+            val msg = err.message ?: "Export scene failed"
+            return McpToolExecutionResult(true, errorJson(msg), summary = msg)
         }
-        val out = JSONObject().apply {
+        val filePath = withContext(Dispatchers.IO) {
+            exportFileManager.getExportFile(entry.exportId)?.absolutePath ?: ""
+        }
+        val ctx = effectiveRequestContext(requestContext)
+        val downloadUrl = McpNetworkUtils.buildDownloadUrl(
+            baseUrl = ctx.baseUrl,
+            exportId = entry.exportId,
+            filename = entry.filename,
+            requireAuth = ctx.requireAuth,
+            bearerToken = ctx.bearerToken
+        )
+        val message = "Exported ${entry.filename} (${ExportFileManager.formatByteSize(entry.sizeBytes)})"
+        val out = entry.toJson(downloadUrl).apply {
             put("ok", true)
-            put("format", format)
-            put("file_path", fileResult.filePath ?: "")
-            put("byte_length", fileResult.byteLength)
-            put("message", fileResult.message)
+            put("file_path", filePath)
+            put("byte_length", entry.sizeBytes)
+            put("message", message)
+            put(
+                "download_hint",
+                "GET $downloadUrl (or call download_exported_file with export_id='${entry.exportId}', or resources/read '${entry.mcpResourceUri}')"
+            )
         }
-        return McpToolExecutionResult(false, out.toString(), summary = fileResult.message)
+        return McpToolExecutionResult(false, out.toString(), summary = message)
     }
 
     private suspend fun execConfigureTimeline(args: JsonObject): McpToolExecutionResult {
@@ -694,7 +743,10 @@ class McpToolExecutor(
         )
     }
 
-    private suspend fun execExportAnimation(args: JsonObject): McpToolExecutionResult {
+    private suspend fun execExportAnimation(
+        args: JsonObject,
+        requestContext: McpRequestContext?
+    ): McpToolExecutionResult {
         val format = args.str("format")?.lowercase()
             ?: throw IllegalArgumentException("'format' is required ('glb' or 'mp4')")
         require(format == "glb" || format == "mp4") {
@@ -704,25 +756,276 @@ class McpToolExecutor(
         val resolution = VideoResolution.fromWire(args.str("resolution"))
         val fps = args.int("fps")
 
-        val fileResult = projectFileService.exportToLocalFile(
+        val entry = projectFileService.exportManagedAsset(
             context = appContext,
+            exportFileManager = exportFileManager,
             format = format,
             filename = filename,
             resolution = resolution,
             fps = fps
+        ).getOrElse { err ->
+            val msg = err.message ?: "Export animation failed"
+            return McpToolExecutionResult(true, errorJson(msg), summary = msg)
+        }
+        val filePath = withContext(Dispatchers.IO) {
+            exportFileManager.getExportFile(entry.exportId)?.absolutePath ?: ""
+        }
+        val ctx = effectiveRequestContext(requestContext)
+        val downloadUrl = McpNetworkUtils.buildDownloadUrl(
+            baseUrl = ctx.baseUrl,
+            exportId = entry.exportId,
+            filename = entry.filename,
+            requireAuth = ctx.requireAuth,
+            bearerToken = ctx.bearerToken
         )
-        if (!fileResult.ok) {
-            return McpToolExecutionResult(true, errorJson(fileResult.message), summary = fileResult.message)
+        val message = "Exported ${entry.filename} (${ExportFileManager.formatByteSize(entry.sizeBytes)})"
+        val out = entry.toJson(downloadUrl).apply {
+            put("ok", true)
+            if (format == "mp4") put("resolution", resolution.wireName)
+            put("file_path", filePath)
+            put("byte_length", entry.sizeBytes)
+            put("message", message)
+            put(
+                "download_hint",
+                "GET $downloadUrl (or call download_exported_file with export_id='${entry.exportId}', or resources/read '${entry.mcpResourceUri}')"
+            )
+        }
+        return McpToolExecutionResult(false, out.toString(), summary = message)
+    }
+
+    private suspend fun execExportAsset(
+        args: JsonObject,
+        requestContext: McpRequestContext?
+    ): McpToolExecutionResult {
+        val format = args.str("format")?.lowercase()
+            ?: throw IllegalArgumentException("'format' is required (glb, gltf, obj, stl, pblend, png_render, or mp4_animation)")
+        val filename = args.str("filename")
+        val objectIds = (args["object_ids"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content }
+            ?.filter { it.isNotBlank() }
+        val width = args.int("width")
+        val height = args.int("height")
+        val fps = args.int("fps")
+        val cleanRender = args.bool("clean_render") ?: true
+        val inlineThresholdKb = (args.int("include_base64_if_under_kb") ?: 0).coerceIn(0, 2048)
+
+        val entry = projectFileService.exportManagedAsset(
+            context = appContext,
+            exportFileManager = exportFileManager,
+            format = format,
+            filename = filename,
+            objectIds = objectIds,
+            fps = fps,
+            width = width,
+            height = height,
+            cleanRender = cleanRender
+        ).getOrElse { err ->
+            val msg = err.message ?: "Export failed"
+            return McpToolExecutionResult(true, errorJson(msg), summary = msg)
+        }
+
+        val ctx = effectiveRequestContext(requestContext)
+        val downloadUrl = McpNetworkUtils.buildDownloadUrl(
+            baseUrl = ctx.baseUrl,
+            exportId = entry.exportId,
+            filename = entry.filename,
+            requireAuth = ctx.requireAuth,
+            bearerToken = ctx.bearerToken
+        )
+
+        val out = entry.toJson(downloadUrl).apply {
+            put("ok", true)
+            put(
+                "download_hint",
+                "GET $downloadUrl | Chunked MCP: download_exported_file(export_id='${entry.exportId}') | Resource: ${entry.mcpResourceUri}"
+            )
+        }
+
+        if (inlineThresholdKb > 0 && entry.sizeBytes <= inlineThresholdKb.toLong() * 1024L) {
+            val inlineChunk = withContext(Dispatchers.IO) {
+                exportFileManager.readChunk(entry.exportId, 0L, ExportFileManager.MAX_CHUNK_BYTES * 2)
+            }
+            inlineChunk.getOrNull()?.let { chunk ->
+                if (chunk.eof) {
+                    out.put("base64_data", chunk.chunkBase64)
+                }
+            }
+        }
+
+        return McpToolExecutionResult(
+            isError = false,
+            textPayload = out.toString(),
+            summary = "Exported ${entry.filename} (${ExportFileManager.formatByteSize(entry.sizeBytes)})"
+        )
+    }
+
+    private suspend fun execListExportedFiles(
+        requestContext: McpRequestContext?
+    ): McpToolExecutionResult {
+        val ctx = effectiveRequestContext(requestContext)
+        val exports = withContext(Dispatchers.IO) { exportFileManager.listExports() }
+        val arr = JSONArray()
+        for (entry in exports) {
+            val url = McpNetworkUtils.buildDownloadUrl(
+                baseUrl = ctx.baseUrl,
+                exportId = entry.exportId,
+                filename = entry.filename,
+                requireAuth = ctx.requireAuth,
+                bearerToken = ctx.bearerToken
+            )
+            arr.put(entry.toJson(url))
         }
         val out = JSONObject().apply {
             put("ok", true)
-            put("format", format)
-            if (format == "mp4") put("resolution", resolution.wireName)
-            put("file_path", fileResult.filePath ?: "")
-            put("byte_length", fileResult.byteLength)
-            put("message", fileResult.message)
+            put("count", exports.size)
+            put("base_url", ctx.baseUrl)
+            put("exports", arr)
         }
-        return McpToolExecutionResult(false, out.toString(), summary = fileResult.message)
+        return McpToolExecutionResult(
+            isError = false,
+            textPayload = out.toString(),
+            summary = "${exports.size} exported file(s)"
+        )
+    }
+
+    private suspend fun execDownloadExportedFile(args: JsonObject): McpToolExecutionResult {
+        val exportId = args.str("export_id")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("'export_id' is required")
+        val offsetBytes = (args.long("offset_bytes") ?: 0L).coerceAtLeast(0L)
+        val chunkBytes = (args.int("chunk_bytes") ?: ExportFileManager.DEFAULT_CHUNK_BYTES)
+            .coerceIn(1, ExportFileManager.MAX_CHUNK_BYTES)
+
+        val res = withContext(Dispatchers.IO) {
+            exportFileManager.readChunk(exportId, offsetBytes, chunkBytes)
+        }
+        return res.fold(
+            onSuccess = { chunk ->
+                McpToolExecutionResult(
+                    isError = false,
+                    textPayload = chunk.toJson().toString(),
+                    summary = "Chunk ${chunk.bytesRead}B @ ${chunk.offsetBytes}/${chunk.totalBytes}"
+                )
+            },
+            onFailure = { err ->
+                McpToolExecutionResult(
+                    isError = true,
+                    textPayload = errorJson(err.message ?: "Failed to read export chunk"),
+                    summary = "Download error"
+                )
+            }
+        )
+    }
+
+    private suspend fun execDeleteExportedFile(args: JsonObject): McpToolExecutionResult {
+        val deleteAll = args.bool("delete_all") ?: false
+        val exportId = args.str("export_id")?.trim()
+        if (!deleteAll && exportId.isNullOrBlank()) {
+            throw IllegalArgumentException("Provide 'export_id' or set 'delete_all': true")
+        }
+
+        val res = withContext(Dispatchers.IO) {
+            if (deleteAll) exportFileManager.deleteAll() else exportFileManager.deleteExport(exportId!!)
+        }
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("deleted_count", res.deletedCount)
+            put("deleted_ids", JSONArray(res.deletedIds))
+            put("freed_bytes", res.freedBytes)
+        }
+        val msg = if (deleteAll) "Cleared ${res.deletedCount} export(s)" else "Deleted ${res.deletedCount} export(s)"
+        return McpToolExecutionResult(false, out.toString(), summary = msg)
+    }
+
+    private suspend fun runOfflineTool(
+        defaultErrSummary: String,
+        block: suspend () -> McpToolExecutionResult
+    ): McpToolExecutionResult = try {
+        block()
+    } catch (err: IllegalArgumentException) {
+        McpToolExecutionResult(true, errorJson(err.message ?: defaultErrSummary), summary = err.message ?: defaultErrSummary)
+    } catch (err: Exception) {
+        McpToolExecutionResult(true, errorJson(err.message ?: defaultErrSummary), summary = defaultErrSummary)
+    }
+
+    private fun effectiveRequestContext(requestContext: McpRequestContext?): McpRequestContext {
+        if (requestContext != null) return requestContext
+        val state = McpRuntimeCoordinator.serverState.value
+        val host = if (state.bindMode == McpBindMode.LAN) {
+            state.localWifiIp ?: "127.0.0.1"
+        } else {
+            "127.0.0.1"
+        }
+        return McpRequestContext(
+            baseUrl = "http://$host:${state.port}",
+            requireAuth = state.requireAuth,
+            bearerToken = state.bearerToken
+        )
+    }
+
+    private suspend fun execMergeAndBooleanObjects(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileMergeAndBooleanObjects(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = CSG_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Merge/Boolean operation failed"), summary = res.error ?: "Error")
+        }
+        val op = args.str("operation")?.lowercase() ?: "join"
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("operation", op)
+            put("object_id", res.result.optString("objectId", payload.optString("targetId")))
+            res.result.optJSONArray("deletedIds")?.let { put("deleted_ids", it) }
+            if (res.result.has("vertexCount")) put("vertex_count", res.result.optInt("vertexCount"))
+            if (res.result.has("faceCount")) put("face_count", res.result.optInt("faceCount"))
+            if (res.result.has("triangleCount")) put("triangle_count", res.result.optInt("triangleCount"))
+        }
+        return McpToolExecutionResult(false, out.toString(), summary = "Mesh $op -> ${out.optString("object_id")}")
+    }
+
+    private suspend fun execCutAndSliceMesh(args: JsonObject): McpToolExecutionResult {
+        val steps = compileCutAndSliceSteps(args)
+        val mode = args.str("mode")?.lowercase() ?: "bisect"
+        val res = if (steps.size == 1) {
+            commandBus.dispatch(steps[0].first, steps[0].second, timeoutMs = CSG_TIMEOUT_MS)
+        } else {
+            val batchPayload = JSONObject().put("commands", stepsToJsonArray(steps))
+            commandBus.dispatch(CommandProtocol.SCENE_BATCH_EXECUTE, batchPayload, timeoutMs = BATCH_TIMEOUT_MS)
+        }
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Cut/Slice failed"), summary = res.error ?: "Error")
+        }
+        val out = JSONObject(res.result.toString()).apply {
+            remove("state")
+            remove("undoEntry")
+            put("ok", true)
+            put("mode", mode)
+            if (res.result.has("splitObjectId") && !res.result.isNull("splitObjectId")) {
+                put("split_object_id", res.result.optString("splitObjectId"))
+            }
+            if (res.result.has("objectId")) {
+                put("object_id", res.result.optString("objectId"))
+            }
+        }
+        return McpToolExecutionResult(false, out.toString(), summary = "Cut/Slice ($mode)")
+    }
+
+    private suspend fun execSeparateMesh(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileSeparateMesh(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Separate mesh failed"), summary = res.error ?: "Error")
+        }
+        val mode = payload.optString("mode", "by_selection")
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("mode", mode)
+            put("source_id", res.result.optString("sourceId", payload.optString("objectId")))
+            res.result.optJSONArray("separatedIds")?.let { put("separated_ids", it) }
+            if (res.result.has("separatedId") && !res.result.isNull("separatedId")) {
+                put("separated_id", res.result.optString("separatedId"))
+            }
+            if (res.result.has("partCount")) put("part_count", res.result.optInt("partCount"))
+        }
+        return McpToolExecutionResult(false, out.toString(), summary = "Separate ($mode)")
     }
 
     private suspend fun execListAndToggleMods(args: JsonObject): McpToolExecutionResult {
@@ -876,6 +1179,9 @@ class McpToolExecutor(
         "create_vfx_beam_or_trail" -> listOf(compileCreateVfxBeamOrTrail(args))
         "trigger_camera_and_screen_fx" -> listOf(compileTriggerCameraAndScreenFx(args))
         "spawn_vfx_preset" -> listOf(compileSpawnVfxPreset(args))
+        "merge_and_boolean_objects" -> listOf(compileMergeAndBooleanObjects(args))
+        "cut_and_slice_mesh" -> compileCutAndSliceSteps(args)
+        "separate_mesh" -> listOf(compileSeparateMesh(args))
         else -> throw IllegalArgumentException("Unsupported tool '$toolName' inside batch_build_commands (step $stepIdx)")
     }
 
@@ -1203,6 +1509,109 @@ class McpToolExecutor(
         return CommandProtocol.VFX_SPAWN_PRESET to args.toOrgJsonObject().apply { put("preset", preset) }
     }
 
+    private fun compileMergeAndBooleanObjects(args: JsonObject): Pair<String, JSONObject> {
+        val operation = args.str("operation")?.lowercase()
+            ?: throw IllegalArgumentException("'operation' is required ('join', 'union', 'subtract', 'intersect')")
+        val targetId = args.str("target_id")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("'target_id' is required")
+        val operands = (args["operand_ids"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        require(operands.isNotEmpty()) { "'operand_ids' array must contain at least 1 object ID" }
+
+        val payload = JSONObject().apply {
+            put("operation", operation)
+            put("targetId", targetId)
+            put("operandIds", JSONArray(operands))
+            put("deleteOperands", args.bool("delete_operands") ?: true)
+            args.double("merge_distance_threshold")?.let { put("mergeDistanceThreshold", it.coerceAtLeast(0.0)) }
+        }
+        return if (operation == "join") {
+            CommandProtocol.MESH_JOIN to payload
+        } else {
+            require(operation == "union" || operation == "subtract" || operation == "intersect") {
+                "Unsupported operation '$operation' (expected join, union, subtract, or intersect)"
+            }
+            CommandProtocol.MESH_BOOLEAN to payload
+        }
+    }
+
+    private fun compileCutAndSliceSteps(args: JsonObject): List<Pair<String, JSONObject>> {
+        val mode = args.str("mode")?.lowercase()
+            ?: throw IllegalArgumentException("'mode' is required ('bisect', 'loop_cut', or 'knife_split')")
+        val objectId = args.str("object_id")?.takeIf { it.isNotBlank() }
+
+        if (mode == "bisect") {
+            val origin = args.vec3Json("plane_origin") ?: JSONObject().put("x", 0.0).put("y", 0.0).put("z", 0.0)
+            val normal = args.vec3Json("plane_normal") ?: JSONObject().put("x", 0.0).put("y", 1.0).put("z", 0.0)
+            val payload = JSONObject().apply {
+                if (objectId != null) put("objectId", objectId)
+                put("planeOrigin", origin)
+                put("planeNormal", normal)
+                put("fillCap", args.bool("fill_cap") ?: true)
+                put("splitIntoTwo", args.bool("split_into_two") ?: false)
+                put("clearSide", args.str("clear_side")?.lowercase() ?: "none")
+            }
+            return listOf(CommandProtocol.MESH_BISECT to payload)
+        }
+
+        val steps = mutableListOf<Pair<String, JSONObject>>()
+        if (objectId != null) {
+            steps += CommandProtocol.WORKSPACE_SET_MODE to JSONObject()
+                .put("mode", "edit")
+                .put("objectId", objectId)
+                .put("selectionMode", if (mode == "loop_cut") "edge" else "face")
+        }
+
+        when (mode) {
+            "loop_cut" -> {
+                val payload = JSONObject().apply {
+                    args.int("edge_index")?.let { put("edgeIndex", it) }
+                    args.str("axis")?.let { put("axis", it.lowercase()) }
+                    put("cuts", (args.int("cuts") ?: 1).coerceIn(1, 10))
+                    put("slide", (args.double("slide") ?: 0.0).coerceIn(-0.9, 0.9))
+                }
+                steps += CommandProtocol.EDIT_LOOP_CUT to payload
+            }
+
+            "knife_split" -> {
+                val payload = JSONObject().apply {
+                    args.int("face_index")?.let { put("faceIndex", it) }
+                    args.vec3Json("point_a")?.let { put("pointA", it) }
+                    args.vec3Json("point_b")?.let { put("pointB", it) }
+                    args.str("space")?.let { put("space", it.lowercase()) }
+                }
+                steps += CommandProtocol.EDIT_KNIFE_SPLIT to payload
+            }
+
+            else -> throw IllegalArgumentException("Unsupported cut_and_slice_mesh mode '$mode'")
+        }
+
+        if (args.bool("exit_edit_mode") == true) {
+            steps += CommandProtocol.WORKSPACE_SET_MODE to JSONObject().put("mode", "object")
+        }
+        return steps
+    }
+
+    private fun compileSeparateMesh(args: JsonObject): Pair<String, JSONObject> {
+        val mode = args.str("mode")?.lowercase()
+            ?: throw IllegalArgumentException("'mode' is required ('by_selection' or 'by_loose_parts')")
+        require(mode == "by_selection" || mode == "by_loose_parts") {
+            "mode must be 'by_selection' or 'by_loose_parts'"
+        }
+        val payload = JSONObject().apply {
+            args.str("object_id")?.takeIf { it.isNotBlank() }?.let { put("objectId", it) }
+            put("mode", mode)
+            (args["face_indices"] as? JsonArray)?.let { arr ->
+                val idxJson = JSONArray()
+                arr.forEach { el -> (el as? JsonPrimitive)?.intOrNull?.let { idxJson.put(it) } }
+                put("faceIndices", idxJson)
+            }
+        }
+        return CommandProtocol.MESH_SEPARATE to payload
+    }
+
     private fun stepsToJsonArray(steps: List<Pair<String, JSONObject>>): JSONArray =
         JSONArray().apply {
             steps.forEach { (cmd, payload) ->
@@ -1223,6 +1632,9 @@ class McpToolExecutor(
 
     private fun JsonObject.int(key: String): Int? =
         (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.long(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.longOrNull
 
     private fun JsonObject.bool(key: String): Boolean? =
         (this[key] as? JsonPrimitive)?.booleanOrNull
@@ -1272,6 +1684,7 @@ class McpToolExecutor(
 
     companion object {
         private const val TOOL_TIMEOUT_MS = 12_000L
+        private const val CSG_TIMEOUT_MS = 25_000L
         private const val BATCH_TIMEOUT_MS = 30_000L
         private const val SCREENSHOT_TIMEOUT_MS = 15_000L
         private const val MULTIVIEW_TIMEOUT_MS = 25_000L

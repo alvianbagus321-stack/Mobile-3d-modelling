@@ -41,7 +41,14 @@ object McpToolCatalog {
         McpToolDescriptor("trigger_camera_and_screen_fx", CommandProtocol.VFX_TRIGGER_SCREEN_FX, "Add deterministic camera shake, impact frames, and Bloom/Vignette/CA post-processing"),
         McpToolDescriptor("spawn_vfx_preset", CommandProtocol.VFX_SPAWN_PRESET, "Spawn layered VFX preset (explosion, energy_aura, sword_slash, laser_beam, shockwave, fire, portal)"),
         McpToolDescriptor("capture_animation_storyboard", CommandProtocol.VIEWPORT_CAPTURE_STORYBOARD, "Render multi-frame animation contact sheet (2x2 or 3x2) with FXX timestamp badges"),
-        McpToolDescriptor("export_animation", CommandProtocol.IO_EXPORT_ANIMATED_GLB, "Export animated scene to .glb (AnimationClip) or .mp4 video (720p/1080p H.264)")
+        McpToolDescriptor("export_animation", CommandProtocol.IO_EXPORT_ANIMATED_GLB, "Export animated scene to .glb (AnimationClip) or .mp4 video (720p/1080p H.264)"),
+        McpToolDescriptor("merge_and_boolean_objects", CommandProtocol.MESH_BOOLEAN, "Join meshes or run offline CSG boolean (union, subtract, intersect)"),
+        McpToolDescriptor("cut_and_slice_mesh", CommandProtocol.MESH_BISECT, "Plane bisect/slice, Edit Mode loop_cut, or knife_split on a mesh"),
+        McpToolDescriptor("separate_mesh", CommandProtocol.MESH_SEPARATE, "Separate selected faces or disconnected loose parts into new objects"),
+        McpToolDescriptor("export_asset", CommandProtocol.IO_EXPORT_GLB, "Self-service export (glb/gltf/obj/stl/pblend/png_render/mp4_animation) with SHA-256 & HTTP download URL"),
+        McpToolDescriptor("list_exported_files", "exports.list", "List available AI-ready exported files with live tunnel/LAN download URLs"),
+        McpToolDescriptor("download_exported_file", "exports.download", "Download exported binary file in verified Base64 chunks over MCP (up to 1MB/chunk)"),
+        McpToolDescriptor("delete_exported_file", "exports.delete", "Delete one or all managed exported files to reclaim phone storage")
     )
 
     fun buildCombinedTools(activeModTools: List<ModMcpToolSchema>): List<McpToolDescriptor> {

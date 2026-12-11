@@ -22,8 +22,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMerge
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Autorenew
-import androidx.compose.material.icons.filled.CallMerge
+import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.Publish
+import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -81,7 +85,11 @@ fun LeftToolDock(
     onExtrudeClick: () -> Unit,
     onInsetClick: () -> Unit,
     onSubdivideClick: () -> Unit,
+    onLoopCutClick: () -> Unit,
+    onKnifeClick: () -> Unit,
+    onSeparateClick: () -> Unit,
     onMergeClick: () -> Unit,
+    onMergeByDistanceClick: () -> Unit,
     onDeleteEditClick: () -> Unit,
     modifier: Modifier = Modifier,
     maxDockHeight: Dp = 460.dp
@@ -163,6 +171,26 @@ fun LeftToolDock(
                         onClick = onInsetClick
                     )
                     DockUtilityButton(
+                        icon = Icons.Filled.ViewColumn,
+                        label = stringResource(R.string.tool_loop_cut),
+                        active = activeEditOpBar == EditOpBarMode.LOOP_CUT,
+                        activeTint = BlenderOrange,
+                        activeContainer = BlenderOrangeContainer,
+                        defaultTint = StudioCyan,
+                        testTag = "edit_tool_loop_cut",
+                        onClick = onLoopCutClick
+                    )
+                    DockUtilityButton(
+                        icon = Icons.Filled.ContentCut,
+                        label = stringResource(R.string.tool_knife),
+                        active = activeEditOpBar == EditOpBarMode.KNIFE_SPLIT,
+                        activeTint = BlenderOrange,
+                        activeContainer = BlenderOrangeContainer,
+                        defaultTint = StudioCyan,
+                        testTag = "edit_tool_knife",
+                        onClick = onKnifeClick
+                    )
+                    DockUtilityButton(
                         icon = Icons.Filled.GridView,
                         label = stringResource(R.string.tool_subdivide),
                         active = false,
@@ -173,7 +201,17 @@ fun LeftToolDock(
                         onClick = onSubdivideClick
                     )
                     DockUtilityButton(
-                        icon = Icons.Filled.CallMerge,
+                        icon = Icons.AutoMirrored.Filled.CallSplit,
+                        label = stringResource(R.string.tool_separate),
+                        active = false,
+                        activeTint = StudioCyan,
+                        activeContainer = StudioCyanContainer,
+                        defaultTint = TextPrimary,
+                        testTag = "edit_tool_separate",
+                        onClick = onSeparateClick
+                    )
+                    DockUtilityButton(
+                        icon = Icons.AutoMirrored.Filled.CallMerge,
                         label = stringResource(R.string.tool_merge),
                         active = false,
                         activeTint = StudioCyan,
@@ -181,6 +219,16 @@ fun LeftToolDock(
                         defaultTint = TextPrimary,
                         testTag = "edit_tool_merge",
                         onClick = onMergeClick
+                    )
+                    DockUtilityButton(
+                        icon = Icons.Filled.Compress,
+                        label = stringResource(R.string.tool_merge_dist),
+                        active = activeEditOpBar == EditOpBarMode.MERGE_BY_DISTANCE,
+                        activeTint = BlenderOrange,
+                        activeContainer = BlenderOrangeContainer,
+                        defaultTint = TextPrimary,
+                        testTag = "edit_tool_merge_dist",
+                        onClick = onMergeByDistanceClick
                     )
                     DockUtilityButton(
                         icon = Icons.Filled.DeleteOutline,

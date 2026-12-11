@@ -23,14 +23,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +64,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.mcp.ExportEntry
+import com.example.mcp.ExportFileManager
 import com.example.mcp.McpBindMode
 import com.example.mcp.McpLogEntry
 import com.example.mcp.McpServerState
@@ -91,6 +98,11 @@ fun McpConsoleSheet(
     serverState: McpServerState,
     logs: List<McpLogEntry>,
     tools: List<McpToolDescriptor>,
+    exportedFiles: List<ExportEntry>,
+    onResolveExportDownloadUrl: (ExportEntry) -> String,
+    onSaveExportToPhone: (ExportEntry) -> Unit,
+    onShareExport: (ExportEntry) -> Unit,
+    onClearAllExports: () -> Unit,
     onToggleServer: (Boolean) -> Unit,
     onSelectBindMode: (McpBindMode) -> Unit,
     onToggleRequireAuth: (Boolean) -> Unit,
@@ -573,6 +585,109 @@ fun McpConsoleSheet(
                 }
             }
 
+            // Exported Files (AI Ready) Card
+            Surface(
+                color = SurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BorderHairline),
+                modifier = Modifier.testTag("mcp_exported_files_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderZip,
+                                contentDescription = null,
+                                tint = BlenderOrange,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.mcp_exported_files_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextPrimary
+                            )
+                            Surface(
+                                color = BlenderOrangeContainer,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = exportedFiles.size.toString(),
+                                    style = MonoMicroStyle,
+                                    color = BlenderOrange,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        if (exportedFiles.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .clickable(onClick = onClearAllExports)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .testTag("mcp_clear_exports_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteSweep,
+                                    contentDescription = stringResource(R.string.mcp_exports_clear_all),
+                                    tint = DangerRed,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.mcp_exports_clear_all),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DangerRed
+                                )
+                            }
+                        }
+                    }
+
+                    if (exportedFiles.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.mcp_exported_files_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            exportedFiles.forEach { entry ->
+                                val downloadUrl = onResolveExportDownloadUrl(entry)
+                                ExportedFileItemRow(
+                                    entry = entry,
+                                    onCopyUrl = {
+                                        clipboard.setText(AnnotatedString(downloadUrl))
+                                        onCopiedMessage("Download URL copied (${entry.filename})")
+                                    },
+                                    onSaveToPhone = { onSaveExportToPhone(entry) },
+                                    onShare = { onShareExport(entry) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Live Log Viewer
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -820,6 +935,103 @@ private fun McpLogRow(
                     color = if (entry.success) TextSecondary else DangerRed,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportedFileItemRow(
+    entry: ExportEntry,
+    onCopyUrl: () -> Unit,
+    onSaveToPhone: () -> Unit,
+    onShare: () -> Unit
+) {
+    Surface(
+        color = ViewportDark,
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(1.dp, BorderHairline),
+        modifier = Modifier.testTag("mcp_export_item_${entry.exportId}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    color = StudioCyanContainer,
+                    shape = RoundedCornerShape(5.dp)
+                ) {
+                    Text(
+                        text = entry.format.uppercase(),
+                        style = MonoMicroStyle,
+                        color = StudioCyan,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = entry.filename,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = ExportFileManager.formatByteSize(entry.sizeBytes),
+                    style = MonoMicroStyle,
+                    color = TextSecondary
+                )
+            }
+
+            Text(
+                text = "ID: ${entry.exportId} • sha256: ${entry.sha256.take(12)}…",
+                style = MonoMicroStyle,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ConsoleChipButton(
+                    icon = Icons.Filled.Link,
+                    label = stringResource(R.string.mcp_exports_copy_url),
+                    tint = StudioCyan,
+                    testTag = "mcp_export_copy_url_${entry.exportId}",
+                    onClick = onCopyUrl,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                )
+                ConsoleChipButton(
+                    icon = Icons.Filled.Download,
+                    label = stringResource(R.string.mcp_exports_save_saf),
+                    tint = McpLiveGreen,
+                    testTag = "mcp_export_save_${entry.exportId}",
+                    onClick = onSaveToPhone,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                )
+                ConsoleChipButton(
+                    icon = Icons.Filled.Share,
+                    label = stringResource(R.string.mcp_exports_share),
+                    tint = BlenderOrange,
+                    testTag = "mcp_export_share_${entry.exportId}",
+                    onClick = onShare,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
                 )
             }
         }

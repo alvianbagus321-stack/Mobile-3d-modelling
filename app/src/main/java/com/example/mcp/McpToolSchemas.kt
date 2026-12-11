@@ -12,7 +12,8 @@ import kotlinx.serialization.json.putJsonObject
 
 /**
  * Complete MCP JSON-RPC 2.0 `tools/list` and `resources/list` schemas for MeshForge's
- * 26 core modeling, camera/vision, animation, rigging, and VFX tools plus dynamically merged active Mod tools.
+ * 33 core modeling, cut/slice/boolean, camera/vision, animation, rigging, VFX, and self-service export/download tools
+ * plus dynamically merged active Mod tools.
  */
 object McpToolSchemas {
     const val PROTOCOL_VERSION = "2025-03-26"
@@ -1241,6 +1242,281 @@ object McpToolSchemas {
             }
         })
 
+        // 27. merge_and_boolean_objects
+        add(buildJsonObject {
+            put("name", "merge_and_boolean_objects")
+            put(
+                "description",
+                "Joins multiple mesh objects into target_id (baking world transforms) or executes 100% offline CSG Boolean operations (union, subtract, intersect) with optional vertex welding."
+            )
+            putJsonObject("inputSchema") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("operation") {
+                        put("type", "string")
+                        putJsonArray("enum") {
+                            add("join")
+                            add("union")
+                            add("subtract")
+                            add("intersect")
+                        }
+                        put("description", "Join or CSG boolean operation.")
+                    }
+                    putJsonObject("target_id") {
+                        put("type", "string")
+                        put("description", "Target mesh object ID that receives the merged/boolean result.")
+                    }
+                    putJsonObject("operand_ids") {
+                        put("type", "array")
+                        putJsonObject("items") { put("type", "string") }
+                        put("description", "One or more operand mesh object IDs to join or boolean against target_id.")
+                    }
+                    putJsonObject("delete_operands") {
+                        put("type", "boolean")
+                        put("description", "Whether to remove operand objects after operation (default true).")
+                    }
+                    putJsonObject("merge_distance_threshold") {
+                        put("type", "number")
+                        put("description", "Optional vertex weld distance threshold after join/boolean (e.g. 0.001).")
+                    }
+                }
+                putJsonArray("required") {
+                    add("operation")
+                    add("target_id")
+                    add("operand_ids")
+                }
+            }
+        })
+
+        // 28. cut_and_slice_mesh
+        add(buildJsonObject {
+            put("name", "cut_and_slice_mesh")
+            put(
+                "description",
+                "Cuts or slices an EditableMesh using 'bisect' (3D plane cut with optional fill_cap, clear_side, or split_into_two), 'loop_cut' (edge ring multi-cut + slide), or 'knife_split' (split a face between point_a and point_b)."
+            )
+            putJsonObject("inputSchema") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("object_id") {
+                        put("type", "string")
+                        put("description", "Target mesh object ID (auto-enters Edit Mode for loop_cut/knife_split if needed).")
+                    }
+                    putJsonObject("mode") {
+                        put("type", "string")
+                        putJsonArray("enum") {
+                            add("bisect")
+                            add("loop_cut")
+                            add("knife_split")
+                        }
+                        put("description", "Cutting mode.")
+                    }
+                    put("plane_origin", vec3Schema("World space plane origin point for 'bisect'"))
+                    put("plane_normal", vec3Schema("World space plane normal vector for 'bisect' (e.g. [0,1,0])"))
+                    putJsonObject("fill_cap") {
+                        put("type", "boolean")
+                        put("description", "Cap/triangulate cut cross-section when bisecting (default true).")
+                    }
+                    putJsonObject("split_into_two") {
+                        put("type", "boolean")
+                        put("description", "Split into 2 independent scene objects at the bisect plane (default false).")
+                    }
+                    putJsonObject("clear_side") {
+                        put("type", "string")
+                        putJsonArray("enum") {
+                            add("none")
+                            add("positive")
+                            add("negative")
+                        }
+                        put("description", "Discard one side of bisect plane when split_into_two=false (default 'none').")
+                    }
+                    putJsonObject("edge_index") {
+                        put("type", "integer")
+                        put("description", "Optional Edit Mode edge index for 'loop_cut'.")
+                    }
+                    putJsonObject("axis") {
+                        put("type", "string")
+                        putJsonArray("enum") {
+                            add("x")
+                            add("y")
+                            add("z")
+                        }
+                        put("description", "Auto edge-ring axis when edge_index is omitted for 'loop_cut' (default 'y').")
+                    }
+                    putJsonObject("cuts") {
+                        put("type", "integer")
+                        put("description", "Number of loop cuts from 1 to 10 (default 1).")
+                    }
+                    putJsonObject("slide") {
+                        put("type", "number")
+                        put("description", "Loop cut slide offset from -0.9 to 0.9 (default 0.0).")
+                    }
+                    putJsonObject("face_index") {
+                        put("type", "integer")
+                        put("description", "Target face index for 'knife_split' (defaults to currently selected face).")
+                    }
+                    put("point_a", vec3Schema("Start cut point on face for 'knife_split'"))
+                    put("point_b", vec3Schema("End cut point on face for 'knife_split'"))
+                    putJsonObject("exit_edit_mode") {
+                        put("type", "boolean")
+                        put("description", "Optional flag for loop_cut/knife_split to exit Edit Mode after cutting.")
+                    }
+                }
+                putJsonArray("required") { add("mode") }
+            }
+        })
+
+        // 29. separate_mesh
+        add(buildJsonObject {
+            put("name", "separate_mesh")
+            put(
+                "description",
+                "Separates selected faces ('by_selection') or disconnected topology shells ('by_loose_parts') from an EditableMesh into new independent objects in the Outliner."
+            )
+            putJsonObject("inputSchema") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("object_id") {
+                        put("type", "string")
+                        put("description", "Source mesh object ID (defaults to active object).")
+                    }
+                    putJsonObject("mode") {
+                        put("type", "string")
+                        putJsonArray("enum") {
+                            add("by_selection")
+                            add("by_loose_parts")
+                        }
+                        put("description", "Separation mode.")
+                    }
+                    putJsonObject("face_indices") {
+                        put("type", "array")
+                        putJsonObject("items") { put("type", "integer") }
+                        put("description", "Optional list of face indices when mode='by_selection' (uses active Edit Mode face selection if omitted).")
+                    }
+                }
+                putJsonArray("required") { add("mode") }
+            }
+        })
+
+        // 30. export_asset
+        add(buildJsonObject {
+            put("name", "export_asset")
+            put(
+                "description",
+                "Exports the active 3D scene, selected object_ids subset, clean render PNG, or animated MP4 into managed download storage and returns download_url, sha256, mime_type, size_bytes, mcp_resource_uri, and optional inline base64_data."
+            )
+            putJsonObject("inputSchema") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("format") {
+                        put("type", "string")
+                        putJsonArray("enum") {
+                            add("glb")
+                            add("gltf")
+                            add("obj")
+                            add("stl")
+                            add("pblend")
+                            add("png_render")
+                            add("mp4_animation")
+                        }
+                        put("description", "Asset export format.")
+                    }
+                    putJsonObject("filename") {
+                        put("type", "string")
+                        put("description", "Optional desired filename (automatically sanitized).")
+                    }
+                    putJsonObject("object_ids") {
+                        put("type", "array")
+                        putJsonObject("items") { put("type", "string") }
+                        put("description", "Optional list of object IDs to export as a subset (applies to glb, gltf, obj, stl).")
+                    }
+                    putJsonObject("width") {
+                        put("type", "integer")
+                        put("description", "Optional render width for png_render (64..1920, default 1024) or mp4_animation (1920 for 1080p).")
+                    }
+                    putJsonObject("height") {
+                        put("type", "integer")
+                        put("description", "Optional render height for png_render (64..1920, default 1024) or mp4_animation.")
+                    }
+                    putJsonObject("fps") {
+                        put("type", "integer")
+                        put("description", "Optional FPS override for mp4_animation.")
+                    }
+                    putJsonObject("clean_render") {
+                        put("type", "boolean")
+                        put("description", "Hide viewport grid/axes/gizmo when exporting png_render (default true).")
+                    }
+                    putJsonObject("include_base64_if_under_kb") {
+                        put("type", "integer")
+                        put("description", "Optional inline base64 threshold in KB (0..2048, default 0). If > 0 and file size <= threshold*1024, returns inline 'base64_data'.")
+                    }
+                }
+                putJsonArray("required") { add("format") }
+            }
+        })
+
+        // 31. list_exported_files
+        add(buildJsonObject {
+            put("name", "list_exported_files")
+            put(
+                "description",
+                "Lists all AI-exported files currently available in managed download storage with export_id, filename, format, size_bytes, sha256, created_at_iso, download_url, and mcp_resource_uri."
+            )
+            putJsonObject("inputSchema") {
+                put("type", "object")
+                putJsonObject("properties") {}
+            }
+        })
+
+        // 32. download_exported_file
+        add(buildJsonObject {
+            put("name", "download_exported_file")
+            put(
+                "description",
+                "Downloads an exported file in deterministic Base64 chunks over MCP JSON-RPC (no HTTP GET required). Loop while eof=false using next_offset as offset_bytes, then verify SHA-256."
+            )
+            putJsonObject("inputSchema") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("export_id") {
+                        put("type", "string")
+                        put("description", "Target export_id returned by export_asset / list_exported_files.")
+                    }
+                    putJsonObject("offset_bytes") {
+                        put("type", "integer")
+                        put("description", "Byte offset to start reading from (default 0).")
+                    }
+                    putJsonObject("chunk_bytes") {
+                        put("type", "integer")
+                        put("description", "Chunk size in bytes (1..1048576, default 262144).")
+                    }
+                }
+                putJsonArray("required") { add("export_id") }
+            }
+        })
+
+        // 33. delete_exported_file
+        add(buildJsonObject {
+            put("name", "delete_exported_file")
+            put(
+                "description",
+                "Deletes a specific exported file by export_id or clears all managed export files (delete_all=true)."
+            )
+            putJsonObject("inputSchema") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("export_id") {
+                        put("type", "string")
+                        put("description", "Specific export_id to delete.")
+                    }
+                    putJsonObject("delete_all") {
+                        put("type", "boolean")
+                        put("description", "Set true to delete all managed exported files.")
+                    }
+                }
+            }
+        })
+
         // Dynamic tools registered by currently enabled mods
         val coreNames = setOf(
             "get_scene_hierarchy", "add_primitive", "transform_object", "manage_object",
@@ -1250,7 +1526,9 @@ object McpToolSchemas {
             "export_scene", "list_and_toggle_mods",
             "configure_timeline", "set_keyframes", "apply_motion_preset", "setup_rig_pivot",
             "create_vfx_emitter", "create_vfx_beam_or_trail", "trigger_camera_and_screen_fx",
-            "spawn_vfx_preset", "capture_animation_storyboard", "export_animation"
+            "spawn_vfx_preset", "capture_animation_storyboard", "export_animation",
+            "merge_and_boolean_objects", "cut_and_slice_mesh", "separate_mesh",
+            "export_asset", "list_exported_files", "download_exported_file", "delete_exported_file"
         )
         val emitted = mutableSetOf<String>()
         for (modTool in dynamicModTools) {
@@ -1263,7 +1541,7 @@ object McpToolSchemas {
         }
     }
 
-    fun buildResourcesList(): JsonArray = buildJsonArray {
+    fun buildResourcesList(exportedFiles: List<ExportEntry> = emptyList()): JsonArray = buildJsonArray {
         add(buildJsonObject {
             put("uri", SCENE_RESOURCE_URI)
             put("name", "Current 3D Scene JSON")
@@ -1282,5 +1560,16 @@ object McpToolSchemas {
             )
             put("mimeType", "application/json")
         })
+        for (entry in exportedFiles) {
+            add(buildJsonObject {
+                put("uri", entry.mcpResourceUri)
+                put("name", "Exported ${entry.format.uppercase()}: ${entry.filename}")
+                put(
+                    "description",
+                    "AI-ready ${entry.format.uppercase()} export (${ExportFileManager.formatByteSize(entry.sizeBytes)}, sha256=${entry.sha256.take(12)}). Read binary blob (<= 8 MB) or download via HTTP GET ${entry.relativeDownloadPath}."
+                )
+                put("mimeType", entry.mimeType)
+            })
+        }
     }
 }

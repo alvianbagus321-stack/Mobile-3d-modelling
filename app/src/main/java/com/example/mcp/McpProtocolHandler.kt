@@ -23,22 +23,37 @@ data class McpHttpResponse(
  */
 interface McpExecutionPort {
     fun getActiveModTools(): List<ModMcpToolSchema>
-    suspend fun executeTool(toolName: String, args: JsonObject): McpToolExecutionResult
+    suspend fun executeTool(
+        toolName: String,
+        args: JsonObject,
+        requestContext: McpRequestContext? = null
+    ): McpToolExecutionResult
     suspend fun readCurrentSceneJson(): Result<String>
     suspend fun readInstalledModsJson(): Result<String>
+    fun listExportedResources(): List<ExportEntry> = emptyList()
+    suspend fun readExportedResource(
+        uri: String,
+        requestContext: McpRequestContext? = null
+    ): Result<Pair<ExportEntry, String>> = Result.failure(
+        NoSuchElementException("Export resource not found: '$uri'")
+    )
 }
 
 /**
  * Stateless MCP Streamable HTTP (JSON-RPC 2.0) protocol handler.
  * Supports: initialize, notifications/initialized, ping, tools/list (core + active mod tools),
- * tools/call (core + mod tools), resources/list, and resources/read (scene://current/json, mods://installed/json).
+ * tools/call (core + mod tools), resources/list, and resources/read
+ * (scene://current/json, mods://installed/json, export://{export_id}/{filename}).
  */
 class McpProtocolHandler(
     private val toolExecutor: McpExecutionPort
 ) {
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = false }
 
-    suspend fun handleRequestBody(rawBody: String): McpHttpResponse {
+    suspend fun handleRequestBody(
+        rawBody: String,
+        requestContext: McpRequestContext? = null
+    ): McpHttpResponse {
         val startMs = System.currentTimeMillis()
         val parsed = runCatching { jsonParser.parseToJsonElement(rawBody) }.getOrNull() as? JsonObject
             ?: return McpHttpResponse(
@@ -141,7 +156,7 @@ class McpProtocolHandler(
                     )
                 }
                 val arguments = (rawArgs as? JsonObject) ?: JsonObject(emptyMap())
-                val execResult = toolExecutor.executeTool(toolName, arguments)
+                val execResult = toolExecutor.executeTool(toolName, arguments, requestContext)
                 val elapsed = System.currentTimeMillis() - startMs
 
                 McpRuntimeCoordinator.appendLog(
@@ -172,8 +187,10 @@ class McpProtocolHandler(
             }
 
             "resources/list" -> {
+                val exported = toolExecutor.listExportedResources()
+                val resourcesArray = McpToolSchemas.buildResourcesList(exported)
                 val result = buildJsonObject {
-                    put("resources", McpToolSchemas.buildResourcesList())
+                    put("resources", resourcesArray)
                 }
                 val elapsed = System.currentTimeMillis() - startMs
                 McpRuntimeCoordinator.appendLog(
@@ -181,13 +198,53 @@ class McpProtocolHandler(
                     toolName = null,
                     success = true,
                     durationMs = elapsed,
-                    summary = "2 resources (scene, mods)"
+                    summary = "${resourcesArray.size} resources (${exported.size} export)"
                 )
                 McpHttpResponse(200, jsonRpcSuccess(responseId, result))
             }
 
             "resources/read" -> {
                 val uri = (params["uri"] as? JsonPrimitive)?.content
+                if (uri != null && uri.startsWith("export://")) {
+                    val elapsed = System.currentTimeMillis() - startMs
+                    return toolExecutor.readExportedResource(uri, requestContext).fold(
+                        onSuccess = { (entry, blob) ->
+                            McpRuntimeCoordinator.appendLog(
+                                method = "resources/read",
+                                toolName = uri,
+                                success = true,
+                                durationMs = elapsed,
+                                summary = "Blob ${entry.filename} (${entry.sizeBytes}B)"
+                            )
+                            val result = buildJsonObject {
+                                putJsonArray("contents") {
+                                    addJsonObject {
+                                        put("uri", uri)
+                                        put("mimeType", entry.mimeType)
+                                        put("blob", blob)
+                                    }
+                                }
+                            }
+                            McpHttpResponse(200, jsonRpcSuccess(responseId, result))
+                        },
+                        onFailure = { err ->
+                            val msg = err.message ?: "Failed to read export resource"
+                            val code = when (err) {
+                                is NoSuchElementException, is IllegalArgumentException -> -32602
+                                else -> -32000
+                            }
+                            McpRuntimeCoordinator.appendLog(
+                                method = "resources/read",
+                                toolName = uri,
+                                success = false,
+                                durationMs = elapsed,
+                                summary = msg
+                            )
+                            McpHttpResponse(200, jsonRpcError(responseId, code, msg))
+                        }
+                    )
+                }
+
                 val readResult = when (uri) {
                     McpToolSchemas.SCENE_RESOURCE_URI -> toolExecutor.readCurrentSceneJson()
                     McpToolSchemas.MODS_RESOURCE_URI -> toolExecutor.readInstalledModsJson()
@@ -205,7 +262,7 @@ class McpProtocolHandler(
                             body = jsonRpcError(
                                 responseId,
                                 -32602,
-                                "Resource not found: '$uri'. Available: '${McpToolSchemas.SCENE_RESOURCE_URI}', '${McpToolSchemas.MODS_RESOURCE_URI}'."
+                                "Resource not found: '$uri'. Available: '${McpToolSchemas.SCENE_RESOURCE_URI}', '${McpToolSchemas.MODS_RESOURCE_URI}', or 'export://{export_id}/{filename}'."
                             )
                         )
                     }

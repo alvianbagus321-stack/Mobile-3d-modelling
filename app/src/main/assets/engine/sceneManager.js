@@ -114,24 +114,20 @@ function createWorldGridAndAxes() {
   minorGrid.position.y = -0.002;
   minorGrid.material.transparent = true;
   minorGrid.material.opacity = 0.6;
+  minorGrid.castShadow = false;
+  minorGrid.receiveShadow = false;
+  minorGrid.raycast = () => {};
   gridGroup.add(minorGrid);
 
   const majorGrid = new THREE.GridHelper(40, 40, '#3C4454', '#2B313E');
   majorGrid.position.y = -0.001;
   majorGrid.material.transparent = true;
   majorGrid.material.opacity = 0.85;
+  majorGrid.castShadow = false;
+  majorGrid.receiveShadow = false;
+  majorGrid.raycast = () => {};
   gridGroup.add(majorGrid);
 
-  // Subtle shadow-receiving floor plane so light shadows ground 3D models naturally
-  const shadowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(40, 40),
-    new THREE.ShadowMaterial({ opacity: 0.34 })
-  );
-  shadowPlane.rotation.x = -Math.PI / 2;
-  shadowPlane.position.y = -0.003;
-  shadowPlane.receiveShadow = true;
-  shadowPlane.raycast = () => {};
-  root.add(shadowPlane);
   root.add(gridGroup);
 
   const axesGroup = new THREE.Group();
@@ -145,6 +141,9 @@ function createWorldGridAndAxes() {
     xGeom,
     new THREE.LineBasicMaterial({ color: '#D94B4B', transparent: true, opacity: 0.78 })
   );
+  xLine.castShadow = false;
+  xLine.receiveShadow = false;
+  xLine.raycast = () => {};
   axesGroup.add(xLine);
 
   const zGeom = new THREE.BufferGeometry().setFromPoints([
@@ -155,6 +154,9 @@ function createWorldGridAndAxes() {
     zGeom,
     new THREE.LineBasicMaterial({ color: '#3B82F6', transparent: true, opacity: 0.78 })
   );
+  zLine.castShadow = false;
+  zLine.receiveShadow = false;
+  zLine.raycast = () => {};
   axesGroup.add(zLine);
 
   const yGeom = new THREE.BufferGeometry().setFromPoints([
@@ -165,10 +167,13 @@ function createWorldGridAndAxes() {
     yGeom,
     new THREE.LineBasicMaterial({ color: '#22C55E', transparent: true, opacity: 0.55 })
   );
+  yLine.castShadow = false;
+  yLine.receiveShadow = false;
+  yLine.raycast = () => {};
   axesGroup.add(yLine);
 
   root.add(axesGroup);
-  root.userData = { gridGroup, axesGroup, shadowPlane };
+  root.userData = { gridGroup, axesGroup };
 
   return root;
 }

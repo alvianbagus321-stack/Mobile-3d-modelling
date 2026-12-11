@@ -687,8 +687,10 @@ object CommandProtocol {
     const val PROJECT_EXPORT_PBLEND = "project.exportPblend"
     const val PROJECT_LOAD_PBLEND = "project.loadPblend"
     const val IO_EXPORT_GLB = "io.exportGlb"
+    const val IO_EXPORT_GLTF = "io.exportGltf"
     const val IO_EXPORT_ANIMATED_GLB = "io.exportAnimatedGlb"
     const val IO_EXPORT_OBJ = "io.exportObj"
+    const val IO_EXPORT_STL = "io.exportStl"
     const val IO_IMPORT_GLTF = "io.importGltf"
     const val IO_IMPORT_OBJ = "io.importObj"
 

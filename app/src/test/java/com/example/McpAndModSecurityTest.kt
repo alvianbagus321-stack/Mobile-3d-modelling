@@ -1,10 +1,17 @@
 package com.example
 
+import com.example.mcp.ExportEntry
+import com.example.mcp.ExportFileManager
+import com.example.mcp.HttpByteRange
+import com.example.mcp.HttpByteRangeResult
+import com.example.mcp.ManagedExportFormat
 import com.example.mcp.McpAuthSource
 import com.example.mcp.McpBindMode
 import com.example.mcp.McpConfigStore
 import com.example.mcp.McpExecutionPort
+import com.example.mcp.McpNetworkUtils
 import com.example.mcp.McpProtocolHandler
+import com.example.mcp.McpRequestContext
 import com.example.mcp.McpServerState
 import com.example.mcp.McpToolCatalog
 import com.example.mcp.McpToolExecutionResult
@@ -43,14 +50,19 @@ class McpAndModSecurityTest {
     val tempFolder = TemporaryFolder()
 
     private class FakeMcpExecutionPort(
-        private val activeModTools: List<ModMcpToolSchema> = emptyList()
+        private val activeModTools: List<ModMcpToolSchema> = emptyList(),
+        private val exportFileManager: ExportFileManager? = null
     ) : McpExecutionPort {
-        val invokedTools = mutableListOf<Pair<String, JsonObject>>()
+        val invokedTools = mutableListOf<Triple<String, JsonObject, McpRequestContext?>>()
 
         override fun getActiveModTools(): List<ModMcpToolSchema> = activeModTools
 
-        override suspend fun executeTool(toolName: String, args: JsonObject): McpToolExecutionResult {
-            invokedTools += toolName to args
+        override suspend fun executeTool(
+            toolName: String,
+            args: JsonObject,
+            requestContext: McpRequestContext?
+        ): McpToolExecutionResult {
+            invokedTools += Triple(toolName, args, requestContext)
             return McpToolExecutionResult(
                 textPayload = """{"ok":true,"tool":"$toolName"}""",
                 isError = false,
@@ -63,6 +75,27 @@ class McpAndModSecurityTest {
 
         override suspend fun readInstalledModsJson(): Result<String> =
             Result.success("""{"mods":[{"id":"smoke-simulation","enabled":true}]}""")
+
+        override fun listExportedResources(): List<ExportEntry> =
+            exportFileManager?.listExports().orEmpty()
+
+        override suspend fun readExportedResource(
+            uri: String,
+            requestContext: McpRequestContext?
+        ): Result<Pair<ExportEntry, String>> {
+            val mgr = exportFileManager
+                ?: return Result.failure(NoSuchElementException("Export resource not found: '$uri'"))
+            val ctx = requestContext ?: McpRequestContext("http://127.0.0.1:8765")
+            return mgr.readBinaryResource(uri) { entry ->
+                McpNetworkUtils.buildDownloadUrl(
+                    baseUrl = ctx.baseUrl,
+                    exportId = entry.exportId,
+                    filename = entry.filename,
+                    requireAuth = ctx.requireAuth,
+                    bearerToken = ctx.bearerToken
+                )
+            }
+        }
     }
 
     // ==================== 1. JSON-RPC 2.0 MCP PARSER TESTS ====================
@@ -119,9 +152,11 @@ class McpAndModSecurityTest {
             "export_scene", "list_and_toggle_mods",
             "configure_timeline", "set_keyframes", "apply_motion_preset", "setup_rig_pivot",
             "create_vfx_emitter", "create_vfx_beam_or_trail", "trigger_camera_and_screen_fx",
-            "spawn_vfx_preset", "capture_animation_storyboard", "export_animation"
+            "spawn_vfx_preset", "capture_animation_storyboard", "export_animation",
+            "merge_and_boolean_objects", "cut_and_slice_mesh", "separate_mesh",
+            "export_asset", "list_exported_files", "download_exported_file", "delete_exported_file"
         )
-        assertEquals(26, expectedCore.size)
+        assertEquals(33, expectedCore.size)
         for (coreTool in expectedCore) {
             assertTrue("Expected core tool '$coreTool'", coreTool in names)
         }
@@ -403,6 +438,140 @@ class McpAndModSecurityTest {
         assertNotNull(imported.installedDir)
         assertTrue(File(imported.installedDir, "manifest.json").isFile)
         assertTrue(File(imported.installedDir, "main.js").isFile)
+    }
+
+    // ==================== 4. SELF-SERVICE EXPORT & REMOTE DOWNLOAD TESTS ====================
+
+    @Test
+    fun exportFileManager_sanitizesFilenamesAndBlocksTraversal() {
+        assertEquals("passwd.glb", ExportFileManager.sanitizeFilename("../../etc/passwd", "glb"))
+        assertEquals("evil.obj", ExportFileManager.sanitizeFilename("C:\\Users\\foo\\evil", "obj"))
+        assertEquals("meshforge_stl.stl", ExportFileManager.sanitizeFilename(".../..", "stl", "meshforge_stl"))
+        assertEquals("robot_v2.glb", ExportFileManager.sanitizeFilename("robot v2?.glb", "glb"))
+    }
+
+    @Test
+    fun exportFileManager_chunkedReadReassemblesByteIdenticalSha256AndHandlesDelete() {
+        val dir = tempFolder.newFolder("mcp_exports_chunk")
+        val manager = ExportFileManager(dir)
+        val originalBytes = ByteArray(150_000) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+        val expectedSha = ExportFileManager.computeSha256Hex(originalBytes)
+
+        val entry = manager.registerBytes(originalBytes, "hero_robot.glb", ManagedExportFormat.GLB)
+        assertEquals("hero_robot.glb", entry.filename)
+        assertEquals("glb", entry.format)
+        assertEquals("model/gltf-binary", entry.mimeType)
+        assertEquals(originalBytes.size.toLong(), entry.sizeBytes)
+        assertEquals(expectedSha, entry.sha256)
+
+        // Chunked reassembly with 40KB chunks
+        val out = ByteArrayOutputStream()
+        var offset = 0L
+        var chunks = 0
+        while (true) {
+            val chunk = manager.readChunk(entry.exportId, offset, 40_000).getOrThrow()
+            if (chunk.chunkBase64.isNotEmpty()) {
+                out.write(java.util.Base64.getDecoder().decode(chunk.chunkBase64))
+            }
+            chunks++
+            if (chunk.eof) break
+            offset = chunk.nextOffset
+        }
+        assertTrue(chunks >= 4)
+        val reconstructed = out.toByteArray()
+        assertEquals(originalBytes.size, reconstructed.size)
+        assertEquals(expectedSha, ExportFileManager.computeSha256Hex(reconstructed))
+
+        // Delete & verify clean removal
+        val del = manager.deleteExport(entry.exportId)
+        assertEquals(1, del.deletedCount)
+        assertTrue(manager.listExports().isEmpty())
+    }
+
+    @Test
+    fun mcpResources_listsAndReadsExportBlobAndRejectsOversizedResourceCleanly() = runBlocking {
+        val dir = tempFolder.newFolder("mcp_exports_res")
+        val manager = ExportFileManager(dir)
+        val sampleBytes = "solid test\nendsolid test\n".toByteArray(StandardCharsets.UTF_8)
+        val entry = manager.registerBytes(sampleBytes, "bracket.stl", ManagedExportFormat.STL)
+
+        val handler = McpProtocolHandler(FakeMcpExecutionPort(exportFileManager = manager))
+        val ctx = McpRequestContext(
+            baseUrl = "https://abc.trycloudflare.com",
+            requireAuth = false,
+            bearerToken = ""
+        )
+
+        val listResp = handler.handleRequestBody("""{"jsonrpc":"2.0","id":10,"method":"resources/list"}""", ctx)
+        val uris = listResp.body!!["result"]!!.jsonObject["resources"]!!.jsonArray
+            .map { it.jsonObject["uri"]!!.jsonPrimitive.content }
+        assertTrue(entry.mcpResourceUri in uris)
+
+        val readResp = handler.handleRequestBody(
+            """{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"${entry.mcpResourceUri}"}}""",
+            ctx
+        )
+        val contents = readResp.body!!["result"]!!.jsonObject["contents"]!!.jsonArray
+        assertEquals("model/stl", contents[0].jsonObject["mimeType"]!!.jsonPrimitive.content)
+        val decoded = java.util.Base64.getDecoder().decode(contents[0].jsonObject["blob"]!!.jsonPrimitive.content)
+        assertEquals(sampleBytes.toList(), decoded.toList())
+
+        // Simulate > 8MB binary file rejection with helpful HTTP download URL message
+        val bigFile = File(dir, "huge.glb")
+        java.io.RandomAccessFile(bigFile, "rw").use { it.setLength(9L * 1024L * 1024L) }
+        val bigEntry = manager.registerExistingFile(bigFile, "huge.glb", ManagedExportFormat.GLB, move = true)
+        val bigReadResp = handler.handleRequestBody(
+            """{"jsonrpc":"2.0","id":12,"method":"resources/read","params":{"uri":"${bigEntry.mcpResourceUri}"}}""",
+            ctx
+        )
+        val errMsg = bigReadResp.body!!["error"]!!.jsonObject["message"]!!.jsonPrimitive.content
+        assertTrue(errMsg.contains("8 MB"))
+        assertTrue(errMsg.contains("https://abc.trycloudflare.com/exports/${bigEntry.exportId}/huge.glb"))
+    }
+
+    @Test
+    fun mcpNetworkUtils_resolvesTunnelAndLanUrlsAndParsesByteRanges() {
+        // Tunnel proxy headers take precedence over Host
+        assertEquals(
+            "https://my-tunnel.trycloudflare.com",
+            McpNetworkUtils.resolveBaseUrl(
+                forwardedProto = "https",
+                forwardedHost = "my-tunnel.trycloudflare.com",
+                hostHeader = "127.0.0.1:8765"
+            )
+        )
+        // Host header used for LAN / direct requests
+        assertEquals(
+            "http://192.168.1.55:8765",
+            McpNetworkUtils.resolveBaseUrl(
+                forwardedProto = null,
+                forwardedHost = null,
+                hostHeader = "192.168.1.55:8765"
+            )
+        )
+        // Download URL automatically appends ?token= only when Auth ON
+        assertEquals(
+            "http://192.168.1.55:8765/exports/abc12345/model.glb",
+            McpNetworkUtils.buildDownloadUrl("http://192.168.1.55:8765", "abc12345", "model.glb", false, "tok")
+        )
+        assertEquals(
+            "http://192.168.1.55:8765/exports/abc12345/model.glb?token=tok",
+            McpNetworkUtils.buildDownloadUrl("http://192.168.1.55:8765", "abc12345", "model.glb", true, "tok")
+        )
+
+        // HTTP Range parsing
+        assertEquals(
+            HttpByteRangeResult.Satisfiable(HttpByteRange(0L, 99L)),
+            McpNetworkUtils.parseHttpByteRange("bytes=0-99", 1000L)
+        )
+        assertEquals(
+            HttpByteRangeResult.Satisfiable(HttpByteRange(900L, 999L)),
+            McpNetworkUtils.parseHttpByteRange("bytes=-100", 1000L)
+        )
+        assertEquals(
+            HttpByteRangeResult.Unsatisfiable,
+            McpNetworkUtils.parseHttpByteRange("bytes=2000-2500", 1000L)
+        )
     }
 
     private fun validManifestJson(id: String): String = """

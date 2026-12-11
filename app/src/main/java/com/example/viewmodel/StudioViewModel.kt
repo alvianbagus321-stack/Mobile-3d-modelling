@@ -1,7 +1,9 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AxisConstraint
@@ -26,6 +28,8 @@ import com.example.engine.SceneCommandBus
 import com.example.engine.StudioRuntimeRegistry
 import com.example.engine.ViewportBridge
 import com.example.engine.ViewportWebViewController
+import com.example.mcp.ExportEntry
+import com.example.mcp.ExportFileManager
 import com.example.mcp.McpBindMode
 import com.example.mcp.McpConfigStore
 import com.example.mcp.McpLogEntry
@@ -70,7 +74,10 @@ enum class InspectorTab {
 enum class EditOpBarMode {
     NONE,
     EXTRUDE,
-    INSET
+    INSET,
+    LOOP_CUT,
+    KNIFE_SPLIT,
+    MERGE_BY_DISTANCE
 }
 
 data class StudioUiState(
@@ -85,6 +92,7 @@ data class StudioUiState(
     val isTimelineExpanded: Boolean = true,
     val activeInspectorTab: InspectorTab = InspectorTab.OUTLINER,
     val activeEditOpBar: EditOpBarMode = EditOpBarMode.NONE,
+    val showSliceBar: Boolean = false,
     val showAddPrimitiveSheet: Boolean = false,
     val showFileSheet: Boolean = false,
     val showMcpDialog: Boolean = false,
@@ -93,6 +101,7 @@ data class StudioUiState(
     val mcpServerState: McpServerState = McpServerState(),
     val mcpLogs: List<McpLogEntry> = emptyList(),
     val registeredMcpTools: List<McpToolDescriptor> = McpToolCatalog.officialTools,
+    val exportedFiles: List<ExportEntry> = emptyList(),
     val installedMods: List<InstalledMod> = emptyList(),
     val modLogs: List<ModLogEntry> = emptyList(),
     val modMaterialPresets: List<ModMaterialPreset> = emptyList(),
@@ -125,6 +134,8 @@ class StudioViewModel : ViewModel() {
     private var hasInitializedOnce = false
     private var mcpConfigInitialized = false
     private var modsInitialized = false
+    private var exportsInitialized = false
+    private var exportFileManager: ExportFileManager? = null
 
     private val _uiState = MutableStateFlow(
         StudioUiState(
@@ -275,9 +286,12 @@ class StudioViewModel : ViewModel() {
             repository.snapshot.collect { snapshot ->
                 _uiState.update { current ->
                     val closeOpBar = !snapshot.editState.isEditMode
+                    val selectedMeshes = snapshot.objects.count { it.id in snapshot.selectedIds && it.primitiveType.isMesh }
+                    val closeSliceBar = snapshot.editState.isEditMode || selectedMeshes != 1
                     current.copy(
                         scene = snapshot,
-                        activeEditOpBar = if (closeOpBar) EditOpBarMode.NONE else current.activeEditOpBar
+                        activeEditOpBar = if (closeOpBar) EditOpBarMode.NONE else current.activeEditOpBar,
+                        showSliceBar = if (closeSliceBar) false else current.showSliceBar
                     )
                 }
             }
@@ -517,12 +531,13 @@ class StudioViewModel : ViewModel() {
     // ==================== EMBEDDED MCP SERVER CONTROLS ====================
 
     fun initializeMcpConfig(context: Context) {
+        val appContext = context.applicationContext
+        initializeExportManager(appContext)
         if (mcpConfigInitialized) {
             refreshLocalWifiIp()
             return
         }
         mcpConfigInitialized = true
-        val appContext = context.applicationContext
         viewModelScope.launch {
             val store = McpConfigStore(appContext)
             val cfg = withContext(Dispatchers.IO) { store.getOrCreateConfig() }
@@ -535,6 +550,116 @@ class StudioViewModel : ViewModel() {
                     localWifiIp = ip
                 )
             }
+        }
+    }
+
+    private fun initializeExportManager(appContext: Context) {
+        val manager = StudioRuntimeRegistry.getExportFileManager(appContext)
+        exportFileManager = manager
+        if (!exportsInitialized) {
+            exportsInitialized = true
+            viewModelScope.launch {
+                manager.exportsFlow.collect { list ->
+                    _uiState.update { it.copy(exportedFiles = list) }
+                }
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                manager.listExports()
+            }
+        }
+    }
+
+    fun buildExportDownloadUrl(entry: ExportEntry): String {
+        val state = _uiState.value.mcpServerState
+        val baseUrl = "http://${state.displayHost}:${state.port}"
+        return McpNetworkUtils.buildDownloadUrl(
+            baseUrl = baseUrl,
+            exportId = entry.exportId,
+            filename = entry.filename,
+            requireAuth = state.requireAuth,
+            bearerToken = state.bearerToken
+        )
+    }
+
+    fun saveExportedFileToUri(context: Context, exportId: String, targetUri: Uri) {
+        val appContext = context.applicationContext
+        val manager = exportFileManager ?: StudioRuntimeRegistry.getExportFileManager(appContext).also {
+            exportFileManager = it
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = manager.getExportFile(exportId)
+                        ?: throw IllegalStateException("Export file is no longer available")
+                    val out = appContext.contentResolver.openOutputStream(targetUri)
+                        ?: throw IllegalStateException("Could not open destination URI for writing")
+                    out.use { output ->
+                        file.inputStream().use { input ->
+                            input.copyTo(output, bufferSize = 16 * 1024)
+                        }
+                        output.flush()
+                    }
+                    file.name
+                }
+            }
+            res.onSuccess { name ->
+                showNotice("Saved '$name' to phone storage")
+            }.onFailure { err ->
+                showNotice("Save failed: ${err.message ?: "I/O error"}")
+            }
+        }
+    }
+
+    fun shareExportedFile(context: Context, entry: ExportEntry) {
+        val manager = exportFileManager ?: StudioRuntimeRegistry.getExportFileManager(context.applicationContext).also {
+            exportFileManager = it
+        }
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) { manager.getExportFile(entry.exportId) }
+            if (file == null || !file.isFile) {
+                showNotice("Export file '${entry.filename}' not found on disk")
+                return@launch
+            }
+            runCatching {
+                val authority = "${context.packageName}.fileprovider"
+                val contentUri = FileProvider.getUriForFile(context, authority, file)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = entry.mimeType
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    putExtra(Intent.EXTRA_SUBJECT, entry.filename)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Share ${entry.filename}")
+                if (context !is android.app.Activity) {
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }.onFailure { err ->
+                showNotice("Share failed: ${err.message ?: "No share handler"}")
+            }
+        }
+    }
+
+    fun deleteExportedFile(context: Context, exportId: String) {
+        val manager = exportFileManager ?: StudioRuntimeRegistry.getExportFileManager(context.applicationContext).also {
+            exportFileManager = it
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { manager.deleteExport(exportId) }
+            if (res.deletedCount > 0) {
+                showNotice("Deleted exported file")
+            }
+        }
+    }
+
+    fun clearAllExports(context: Context) {
+        val manager = exportFileManager ?: StudioRuntimeRegistry.getExportFileManager(context.applicationContext).also {
+            exportFileManager = it
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { manager.deleteAll() }
+            showNotice("Cleared ${res.deletedCount} exported file(s)")
         }
     }
 
@@ -949,6 +1074,7 @@ class StudioViewModel : ViewModel() {
                 showNotice("Unlock '${active.name}' before entering Edit Mode")
                 return
             }
+            _uiState.update { it.copy(showSliceBar = false) }
             viewModelScope.launch {
                 val res = sessionService.setWorkspaceMode(
                     mode = WorkspaceMode.EDIT,
@@ -994,7 +1120,8 @@ class StudioViewModel : ViewModel() {
     fun toggleEditOpBar(mode: EditOpBarMode) {
         val current = _uiState.value
         if (!current.isEditMode) return
-        if (current.scene.editState.selectedIndices.isEmpty()) {
+        val requiresSelection = mode == EditOpBarMode.EXTRUDE || mode == EditOpBarMode.INSET
+        if (requiresSelection && current.scene.editState.selectedIndices.isEmpty()) {
             val targetLabel = current.scene.editState.selectionMode.label.lowercase()
             showNotice("Select at least one $targetLabel first")
             return
@@ -1003,13 +1130,24 @@ class StudioViewModel : ViewModel() {
             showNotice("Switch to Face selection mode to use Inset")
             return
         }
-        _uiState.update {
-            it.copy(activeEditOpBar = if (it.activeEditOpBar == mode) EditOpBarMode.NONE else mode)
+        val nextMode = if (current.activeEditOpBar == mode) EditOpBarMode.NONE else mode
+        _uiState.update { it.copy(activeEditOpBar = nextMode) }
+        viewModelScope.launch {
+            when (nextMode) {
+                EditOpBarMode.LOOP_CUT -> sessionService.setEditInteractiveTool("loop_cut", axis = "y", cuts = 1, slide = 0f)
+                EditOpBarMode.KNIFE_SPLIT -> sessionService.setEditInteractiveTool("knife")
+                else -> sessionService.setEditInteractiveTool(null)
+            }
         }
     }
 
     fun dismissEditOpBar() {
         _uiState.update { it.copy(activeEditOpBar = EditOpBarMode.NONE) }
+        if (_uiState.value.isEditMode) {
+            viewModelScope.launch {
+                sessionService.setEditInteractiveTool(null)
+            }
+        }
     }
 
     fun applyExtrude(distance: Float) {
@@ -1027,6 +1165,172 @@ class StudioViewModel : ViewModel() {
         viewModelScope.launch {
             val res = sessionService.insetSelection(thickness, depth)
             if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun previewLoopCut(axis: String, cuts: Int, slide: Float) {
+        if (!_uiState.value.isEditMode) return
+        viewModelScope.launch {
+            sessionService.previewLoopCut(axis = axis, cuts = cuts, slide = slide)
+        }
+    }
+
+    fun applyLoopCut(cuts: Int, slide: Float, axis: String) {
+        _uiState.update { it.copy(activeEditOpBar = EditOpBarMode.NONE) }
+        viewModelScope.launch {
+            val res = sessionService.applyLoopCut(cuts = cuts, slide = slide, axis = axis)
+            if (res.ok) {
+                showNotice("Loop Cut applied ($cuts cut${if (cuts > 1) "s" else ""})")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun applyKnifeSplit() {
+        _uiState.update { it.copy(activeEditOpBar = EditOpBarMode.NONE) }
+        viewModelScope.launch {
+            val res = sessionService.applyKnifeSplit()
+            if (res.ok) {
+                showNotice("Split face cleanly")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun applyMergeByDistance(threshold: Float) {
+        _uiState.update { it.copy(activeEditOpBar = EditOpBarMode.NONE) }
+        viewModelScope.launch {
+            val res = sessionService.applyMergeByDistance(threshold)
+            if (res.ok) {
+                val removed = res.result.optInt("removedVertices", 0)
+                showNotice(
+                    if (removed > 0) "Welded $removed vertex/vertices"
+                    else "No vertices within threshold"
+                )
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun separateEditSelection(mode: String = "by_selection") {
+        val state = _uiState.value
+        val objId = state.scene.editState.editObjectId ?: state.scene.activeObjectId
+        if (objId.isNullOrBlank()) {
+            showNotice("No active mesh object to separate")
+            return
+        }
+        _uiState.update { it.copy(activeEditOpBar = EditOpBarMode.NONE) }
+        viewModelScope.launch {
+            val res = sessionService.separateObject(objId, mode)
+            if (res.ok) {
+                showNotice(
+                    if (mode == "by_loose_parts") "Separated into loose objects"
+                    else "Separated selection to new object"
+                )
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun toggleSliceBar() {
+        val state = _uiState.value
+        if (state.isEditMode) return
+        val selectedMeshes = state.scene.objects.filter { it.id in state.scene.selectedIds && it.primitiveType.isMesh }
+        if (selectedMeshes.size != 1) {
+            showNotice("Select exactly 1 mesh object to Slice / Bisect")
+            return
+        }
+        _uiState.update { it.copy(showSliceBar = !it.showSliceBar) }
+    }
+
+    fun dismissSliceBar() {
+        _uiState.update { it.copy(showSliceBar = false) }
+    }
+
+    fun joinSelectedObjects() {
+        val state = _uiState.value
+        val selectedMeshes = state.scene.objects.filter { it.id in state.scene.selectedIds && it.primitiveType.isMesh }
+        if (selectedMeshes.size < 2) {
+            showNotice("Select at least 2 mesh objects to Join")
+            return
+        }
+        val target = selectedMeshes.firstOrNull { it.id == state.scene.activeObjectId } ?: selectedMeshes.first()
+        val operands = selectedMeshes.filter { it.id != target.id }.map { it.id }
+        viewModelScope.launch {
+            val res = sessionService.joinObjects(target.id, operands)
+            if (res.ok) {
+                showNotice("Joined ${operands.size + 1} meshes into '${target.name}'")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun booleanSelectedObjects(operation: String) {
+        val state = _uiState.value
+        val selectedMeshes = state.scene.objects.filter { it.id in state.scene.selectedIds && it.primitiveType.isMesh }
+        if (selectedMeshes.size < 2) {
+            showNotice("Select at least 2 mesh objects for Boolean $operation")
+            return
+        }
+        val target = selectedMeshes.firstOrNull { it.id == state.scene.activeObjectId } ?: selectedMeshes.first()
+        val operands = selectedMeshes.filter { it.id != target.id }.map { it.id }
+        viewModelScope.launch {
+            val res = sessionService.booleanObjects(operation, target.id, operands)
+            if (res.ok) {
+                showNotice("Boolean ${operation.replaceFirstChar { it.uppercase() }} applied on '${target.name}'")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun applyBisectObject(
+        axis: String,
+        offset: Float,
+        fillCap: Boolean,
+        splitIntoTwo: Boolean,
+        clearSide: String
+    ) {
+        val state = _uiState.value
+        val target = state.scene.objects.firstOrNull { it.id in state.scene.selectedIds && it.primitiveType.isMesh }
+            ?: state.scene.activeObject?.takeIf { it.primitiveType.isMesh }
+        if (target == null) {
+            showNotice("Select a mesh object to Slice")
+            return
+        }
+        val normal = when (axis.lowercase()) {
+            "x" -> Vec3(1f, 0f, 0f)
+            "z" -> Vec3(0f, 0f, 1f)
+            else -> Vec3(0f, 1f, 0f)
+        }
+        val origin = Vec3(
+            x = target.position.x + normal.x * offset,
+            y = target.position.y + normal.y * offset,
+            z = target.position.z + normal.z * offset
+        )
+        _uiState.update { it.copy(showSliceBar = false) }
+        viewModelScope.launch {
+            val res = sessionService.bisectObject(
+                objectId = target.id,
+                planeOrigin = origin,
+                planeNormal = normal,
+                fillCap = fillCap,
+                splitIntoTwo = splitIntoTwo,
+                clearSide = if (splitIntoTwo) "none" else clearSide
+            )
+            if (res.ok) {
+                showNotice(
+                    if (splitIntoTwo) "Sliced '${target.name}' into 2 objects"
+                    else "Sliced '${target.name}'"
+                )
+            } else if (res.error != null) {
                 showNotice(res.error)
             }
         }

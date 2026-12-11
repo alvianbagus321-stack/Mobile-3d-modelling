@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  buildLoopCutPreviewSegments,
+  loopCutMesh,
+  knifeSplitFace,
+  mergeByDistance
+} from './mesh_ops_cut_merge.js';
 
 function createCircleSpriteTexture() {
   const size = 64;
@@ -62,6 +68,12 @@ export class EditModeController {
     this.vertexPointsSelected = null;
     this.edgeHighlightGroup = null;
     this.faceHighlightMesh = null;
+    this.loopCutPreviewLines = null;
+
+    this.interactiveTool = null; // null | 'loop_cut' | 'knife'
+    this.loopCutState = { edgeIndex: -1, axis: 'y', cuts: 1, slide: 0 };
+    this.knifePendingPoint = null;
+    this.knifePendingFace = -1;
 
     this.selectionPivot = new THREE.Object3D();
     this.selectionPivot.name = '__edit_selection_pivot__';
@@ -91,6 +103,10 @@ export class EditModeController {
     this.active = true;
     this.editObjectId = objectId;
     this.selectedIndices = [];
+    this.interactiveTool = null;
+    this.loopCutState = { edgeIndex: -1, axis: 'y', cuts: 1, slide: 0 };
+    this.knifePendingPoint = null;
+    this.knifePendingFace = -1;
 
     if (rec.outlineMesh) {
       rec.outlineMesh.visible = false;
@@ -114,8 +130,52 @@ export class EditModeController {
     this.active = false;
     this.editObjectId = null;
     this.selectedIndices = [];
+    this.interactiveTool = null;
+    this.loopCutState = { edgeIndex: -1, axis: 'y', cuts: 1, slide: 0 };
+    this.knifePendingPoint = null;
+    this.knifePendingFace = -1;
     this._dragActive = false;
     this._dragStartVerts.clear();
+  }
+
+  setInteractiveTool(tool = null, options = {}) {
+    if (!this.active) return { ok: false, error: 'Not in Edit Mode' };
+    const normalized = tool === 'loop_cut' || tool === 'knife' ? tool : null;
+    this.interactiveTool = normalized;
+    this.knifePendingPoint = null;
+    this.knifePendingFace = -1;
+    if (normalized === 'loop_cut') {
+      this.loopCutState = {
+        edgeIndex: options.edgeIndex !== undefined ? Number(options.edgeIndex) : this.loopCutState.edgeIndex,
+        axis: options.axis || this.loopCutState.axis || 'y',
+        cuts: Math.max(1, Math.min(10, Math.round(Number(options.cuts ?? this.loopCutState.cuts) || 1))),
+        slide: Math.max(-0.9, Math.min(0.9, Number(options.slide ?? this.loopCutState.slide) || 0))
+      };
+    } else {
+      this.loopCutState.edgeIndex = -1;
+    }
+    this.rebuildOverlays();
+    this.syncSelectionPivotAndGizmo();
+    return { ok: true, tool: this.interactiveTool };
+  }
+
+  previewLoopCut(options = {}) {
+    const rec = this.getActiveRecord();
+    if (!rec) return { ok: false, error: 'Not in Edit Mode' };
+    this.interactiveTool = 'loop_cut';
+    this.loopCutState = {
+      edgeIndex: options.edgeIndex !== undefined ? Number(options.edgeIndex) : this.loopCutState.edgeIndex,
+      axis: options.axis || this.loopCutState.axis || 'y',
+      cuts: Math.max(1, Math.min(10, Math.round(Number(options.cuts ?? this.loopCutState.cuts) || 1))),
+      slide: Math.max(-0.9, Math.min(0.9, Number(options.slide ?? this.loopCutState.slide) || 0))
+    };
+    this.rebuildOverlays();
+    return {
+      ok: true,
+      edgeIndex: this.loopCutState.edgeIndex,
+      cuts: this.loopCutState.cuts,
+      slide: this.loopCutState.slide
+    };
   }
 
   setSelectionMode(mode) {
@@ -238,6 +298,87 @@ export class EditModeController {
     const py = clientY - canvasRect.top;
 
     let hitIndex = -1;
+
+    if (this.interactiveTool === 'loop_cut') {
+      const edges = mesh.getEdges();
+      const thresholdSq = 32 * 32;
+      let bestScore = Infinity;
+      const pA = new THREE.Vector3();
+      const pB = new THREE.Vector3();
+
+      for (const e of edges) {
+        const va = mesh.vertices[e.a];
+        const vb = mesh.vertices[e.b];
+        if (!va || !vb) continue;
+        pA.set(va.x, va.y, va.z).applyMatrix4(worldMat).project(camera);
+        pB.set(vb.x, vb.y, vb.z).applyMatrix4(worldMat).project(camera);
+        if ((pA.z < -1 && pB.z < -1) || (pA.z > 1 && pB.z > 1)) continue;
+
+        const sx1 = (pA.x * 0.5 + 0.5) * width;
+        const sy1 = (-pA.y * 0.5 + 0.5) * height;
+        const sx2 = (pB.x * 0.5 + 0.5) * width;
+        const sy2 = (-pB.y * 0.5 + 0.5) * height;
+
+        const { distSq, t } = pointToSegmentDistSq2D(px, py, sx1, sy1, sx2, sy2);
+        if (distSq <= thresholdSq) {
+          const depth = pA.z + (pB.z - pA.z) * t;
+          const score = distSq + (depth + 1) * 40;
+          if (score < bestScore) {
+            bestScore = score;
+            hitIndex = e.index;
+          }
+        }
+      }
+
+      if (hitIndex >= 0) {
+        this.loopCutState.edgeIndex = hitIndex;
+        this.rebuildOverlays();
+        return true;
+      }
+      return false;
+    }
+
+    if (this.interactiveTool === 'knife') {
+      const ndc = new THREE.Vector2(
+        (px / width) * 2 - 1,
+        -(py / height) * 2 + 1
+      );
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(ndc, camera);
+      const hits = raycaster.intersectObject(rec.object3d, false);
+      if (hits.length > 0 && hits[0].faceIndex !== undefined) {
+        const faceIdx = mesh.getFaceIndexForTriangle(hits[0].faceIndex);
+        if (faceIdx >= 0) {
+          const invWorld = worldMat.clone().invert();
+          const localPt = hits[0].point.clone().applyMatrix4(invWorld);
+          if (this.knifePendingFace === faceIdx && this.knifePendingPoint) {
+            const firstPt = this.knifePendingPoint;
+            this.knifePendingPoint = null;
+            this.knifePendingFace = -1;
+            const splitRes = knifeSplitFace(mesh, rec, {
+              faceIndex: faceIdx,
+              pointA: { x: firstPt.x, y: firstPt.y, z: firstPt.z },
+              pointB: { x: localPt.x, y: localPt.y, z: localPt.z },
+              space: 'local'
+            });
+            if (splitRes.changed) {
+              this.selectionMode = 'face';
+              this.selectedIndices = splitRes.newSelection || [faceIdx];
+              this.sceneManager.rebuildMeshGeometry(rec);
+              this.rebuildOverlays();
+              this.syncSelectionPivotAndGizmo();
+              return true;
+            }
+          }
+          this.knifePendingFace = faceIdx;
+          this.knifePendingPoint = localPt;
+          this.selectionMode = 'face';
+          this.selectIndices([faceIdx], false);
+          return true;
+        }
+      }
+      return false;
+    }
 
     if (this.selectionMode === 'vertex') {
       const thresholdSq = 28 * 28;
@@ -415,6 +556,70 @@ export class EditModeController {
     return { ok: true };
   }
 
+  applyLoopCut(options = {}) {
+    const rec = this.getActiveRecord();
+    if (!rec) return { ok: false, error: 'Not in Edit Mode' };
+    const mergedOpts = {
+      edgeIndex: options.edgeIndex !== undefined ? options.edgeIndex : this.loopCutState.edgeIndex,
+      axis: options.axis || this.loopCutState.axis || 'y',
+      cuts: options.cuts ?? this.loopCutState.cuts ?? 1,
+      slide: options.slide ?? this.loopCutState.slide ?? 0
+    };
+    const res = loopCutMesh(rec.editableMesh, mergedOpts);
+    if (!res.changed) {
+      return { ok: false, error: res.error || 'Loop Cut failed' };
+    }
+
+    this.interactiveTool = null;
+    this.loopCutState.edgeIndex = -1;
+    this.selectionMode = 'edge';
+    this.selectedIndices = res.newSelection || [];
+    this.sceneManager.rebuildMeshGeometry(rec);
+    this.rebuildOverlays();
+    this.syncSelectionPivotAndGizmo();
+    return { ok: true, ...res };
+  }
+
+  applyKnifeSplit(options = {}) {
+    const rec = this.getActiveRecord();
+    if (!rec) return { ok: false, error: 'Not in Edit Mode' };
+    let faceIndex = Number(options.faceIndex ?? options.face_index);
+    if (!Number.isInteger(faceIndex) || faceIndex < 0) {
+      if (this.selectionMode === 'face' && this.selectedIndices.length > 0) {
+        faceIndex = this.selectedIndices[0];
+      } else if (this.knifePendingFace >= 0) {
+        faceIndex = this.knifePendingFace;
+      } else {
+        faceIndex = 0;
+      }
+    }
+    const res = knifeSplitFace(rec.editableMesh, rec, { ...options, faceIndex });
+    if (!res.changed) {
+      return { ok: false, error: res.error || 'Knife Split failed' };
+    }
+
+    this.interactiveTool = null;
+    this.knifePendingPoint = null;
+    this.knifePendingFace = -1;
+    this.selectionMode = 'face';
+    this.selectedIndices = res.newSelection || [];
+    this.sceneManager.rebuildMeshGeometry(rec);
+    this.rebuildOverlays();
+    this.syncSelectionPivotAndGizmo();
+    return { ok: true, ...res };
+  }
+
+  applyMergeByDistance(threshold = 0.001) {
+    const rec = this.getActiveRecord();
+    if (!rec) return { ok: false, error: 'Not in Edit Mode' };
+    const res = mergeByDistance(rec.editableMesh, threshold);
+    this.selectedIndices = [];
+    this.sceneManager.rebuildMeshGeometry(rec);
+    this.rebuildOverlays();
+    this.syncSelectionPivotAndGizmo();
+    return { ok: true, ...res };
+  }
+
   applyTransformSelection(deltaPos, deltaRotDeg, scaleVec) {
     const rec = this.getActiveRecord();
     if (!rec) return { ok: false, error: 'Not in Edit Mode' };
@@ -560,12 +765,14 @@ export class EditModeController {
     disposeObj(this.vertexPointsSelected);
     disposeObj(this.edgeHighlightGroup);
     disposeObj(this.faceHighlightMesh);
+    disposeObj(this.loopCutPreviewLines);
 
     this.cageLines = null;
     this.vertexPointsUnselected = null;
     this.vertexPointsSelected = null;
     this.edgeHighlightGroup = null;
     this.faceHighlightMesh = null;
+    this.loopCutPreviewLines = null;
   }
 
   rebuildOverlays() {
@@ -720,6 +927,26 @@ export class EditModeController {
         this.faceHighlightMesh.renderOrder = 18;
         this.faceHighlightMesh.raycast = () => {};
         this.overlayGroup.add(this.faceHighlightMesh);
+      }
+    }
+
+    if (this.interactiveTool === 'loop_cut') {
+      const preview = buildLoopCutPreviewSegments(mesh, this.loopCutState);
+      if (preview.edgeIndex >= 0 && preview.positions.length > 0) {
+        this.loopCutState.edgeIndex = preview.edgeIndex;
+        const pg = new THREE.BufferGeometry();
+        pg.setAttribute('position', new THREE.Float32BufferAttribute(preview.positions, 3));
+        const pm = new THREE.LineBasicMaterial({
+          color: '#FACC15',
+          transparent: true,
+          opacity: 0.96,
+          depthTest: false
+        });
+        this.loopCutPreviewLines = new THREE.LineSegments(pg, pm);
+        this.loopCutPreviewLines.scale.setScalar(1.005);
+        this.loopCutPreviewLines.renderOrder = 26;
+        this.loopCutPreviewLines.raycast = () => {};
+        this.overlayGroup.add(this.loopCutPreviewLines);
       }
     }
   }

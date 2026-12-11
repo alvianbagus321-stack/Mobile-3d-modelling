@@ -36,6 +36,7 @@ Usage:
 
 import argparse
 import base64
+import hashlib
 import json
 import sys
 import urllib.error
@@ -70,6 +71,13 @@ EXPECTED_CORE_TOOLS = {
     "spawn_vfx_preset",
     "capture_animation_storyboard",
     "export_animation",
+    "merge_and_boolean_objects",
+    "cut_and_slice_mesh",
+    "separate_mesh",
+    "export_asset",
+    "list_exported_files",
+    "download_exported_file",
+    "delete_exported_file",
 }
 
 
@@ -490,16 +498,188 @@ def main() -> int:
             f"{exp_anim.get('file_path') or exp_anim.get('message')}"
         )
 
-    # Step 10: export_scene (.glb)
+    # Step 10: Cut, Slice, Loop Cut, Join, Boolean Subtract, & Separate
+    def step_cut_slice_join_boolean():
+        # 1. Join 2 cubes into 1 mesh
+        cube_a = extract_tool_json(
+            client.call_tool(
+                "add_primitive",
+                {"type": "cube", "name": "Join_Base", "position": [3.5, 0.5, 0], "scale": [1.0, 1.0, 1.0]},
+            )
+        )["object_id"]
+        cube_b = extract_tool_json(
+            client.call_tool(
+                "add_primitive",
+                {"type": "cube", "name": "Join_Top", "position": [3.5, 1.4, 0], "scale": [0.6, 0.6, 0.6]},
+            )
+        )["object_id"]
+        join_res = extract_tool_json(
+            client.call_tool(
+                "merge_and_boolean_objects",
+                {"operation": "join", "target_id": cube_a, "operand_ids": [cube_b], "delete_operands": True},
+            )
+        )
+        if not join_res.get("ok"):
+            raise AssertionError(f"Join failed: {join_res}")
+
+        # 2. Separate loose parts back into 2 objects
+        sep_res = extract_tool_json(
+            client.call_tool("separate_mesh", {"object_id": cube_a, "mode": "by_loose_parts"})
+        )
+        if not sep_res.get("ok") or not sep_res.get("separated_ids"):
+            raise AssertionError(f"Separate by_loose_parts failed: {sep_res}")
+
+        # 3. Boolean subtract hole into a wall block
+        wall_id = extract_tool_json(
+            client.call_tool(
+                "add_primitive",
+                {"type": "cube", "name": "Bool_Wall", "position": [-3.5, 1.0, 0], "scale": [2.0, 2.0, 0.6]},
+            )
+        )["object_id"]
+        cutter_id = extract_tool_json(
+            client.call_tool(
+                "add_primitive",
+                {"type": "cube", "name": "Bool_Window", "position": [-3.5, 1.0, 0], "scale": [0.8, 0.8, 1.4]},
+            )
+        )["object_id"]
+        sub_res = extract_tool_json(
+            client.call_tool(
+                "merge_and_boolean_objects",
+                {
+                    "operation": "subtract",
+                    "target_id": wall_id,
+                    "operand_ids": [cutter_id],
+                    "delete_operands": True,
+                    "merge_distance_threshold": 0.001,
+                },
+            )
+        )
+        if not sub_res.get("ok") or sub_res.get("face_count", 0) <= 6:
+            raise AssertionError(f"Boolean subtract did not carve expected faces: {sub_res}")
+
+        # 4. Bisect a cube into 2 independent objects + Loop Cut
+        slice_target = extract_tool_json(
+            client.call_tool(
+                "add_primitive",
+                {"type": "cube", "name": "Bisect_Target", "position": [0, 0.5, 3.5]},
+            )
+        )["object_id"]
+        bisect_res = extract_tool_json(
+            client.call_tool(
+                "cut_and_slice_mesh",
+                {
+                    "object_id": slice_target,
+                    "mode": "bisect",
+                    "plane_origin": [0, 0.5, 3.5],
+                    "plane_normal": [0, 1, 0],
+                    "fill_cap": True,
+                    "split_into_two": True,
+                },
+            )
+        )
+        split_obj_id = bisect_res.get("split_object_id")
+        if not split_obj_id:
+            raise AssertionError(f"Bisect split_into_two=True did not create second object: {bisect_res}")
+
+        loop_res = extract_tool_json(
+            client.call_tool(
+                "cut_and_slice_mesh",
+                {"object_id": split_obj_id, "mode": "loop_cut", "axis": "x", "cuts": 2, "slide": 0.0, "exit_edit_mode": True},
+            )
+        )
+        if not loop_res.get("ok"):
+            raise AssertionError(f"Loop cut failed: {loop_res}")
+
+        return (
+            f"joined={cube_a}, bool_faces={sub_res.get('face_count')}, "
+            f"bisect_split={split_obj_id}"
+        )
+
+    # Step 11: export_scene (.glb)
     def step_export_glb():
         exp = client.call_tool("export_scene", {"format": "glb", "filename": "mcp_test_scene"})
         data = extract_tool_json(exp)
-        return f"Exported GLB -> {data.get('file_path') or data.get('path') or data.get('message') or data}"
+        return f"Exported GLB -> {data.get('download_url') or data.get('file_path') or data.get('message') or data}"
+
+    # Step 12: Self-Service Export + HTTP Download + Chunked MCP Base64 Download + Delete
+    def step_self_service_export_and_download():
+        exp = extract_tool_json(
+            client.call_tool(
+                "export_asset",
+                {
+                    "format": "glb",
+                    "filename": "mcp_test_model.glb",
+                    "include_base64_if_under_kb": 0,
+                },
+            )
+        )
+        export_id = exp.get("export_id")
+        download_url = exp.get("download_url")
+        expected_sha = exp.get("sha256")
+        resource_uri = exp.get("mcp_resource_uri")
+        if not export_id or not download_url or not expected_sha:
+            raise AssertionError(f"export_asset missing required metadata: {exp}")
+
+        # 12a. Direct HTTP GET download_url (with Bearer header if token supplied, and ?token= already in URL when Auth ON)
+        req = urllib.request.Request(download_url, method="GET")
+        if client.token:
+            req.add_header("Authorization", f"Bearer {client.token}")
+        with urllib.request.urlopen(req, timeout=30.0) as resp:
+            if resp.status != 200:
+                raise AssertionError(f"HTTP GET {download_url} failed with {resp.status}")
+            http_bytes = resp.read()
+        http_sha = hashlib.sha256(http_bytes).hexdigest()
+        if http_sha != expected_sha:
+            raise AssertionError(f"HTTP download SHA mismatch: {http_sha} != {expected_sha}")
+        Path("downloaded_via_http.glb").write_bytes(http_bytes)
+
+        # 12b. Chunked Base64 download via MCP tool `download_exported_file`
+        chunks = bytearray()
+        offset = 0
+        while True:
+            chunk = extract_tool_json(
+                client.call_tool(
+                    "download_exported_file",
+                    {"export_id": export_id, "offset_bytes": offset, "chunk_bytes": 65536},
+                )
+            )
+            b64 = chunk.get("chunk_base64", "")
+            if b64:
+                chunks.extend(base64.b64decode(b64))
+            if chunk.get("eof"):
+                break
+            offset = int(chunk["next_offset"])
+        mcp_bytes = bytes(chunks)
+        mcp_sha = hashlib.sha256(mcp_bytes).hexdigest()
+        if mcp_sha != expected_sha:
+            raise AssertionError(f"Chunked MCP download SHA mismatch: {mcp_sha} != {expected_sha}")
+        Path("downloaded_via_mcp.glb").write_bytes(mcp_bytes)
+
+        # 12c. list_exported_files + resources/read export://{id}/{filename}
+        listed = extract_tool_json(client.call_tool("list_exported_files", {}))
+        ids = {e.get("export_id") for e in listed.get("exports", [])}
+        if export_id not in ids:
+            raise AssertionError(f"Export {export_id} missing from list_exported_files: {listed}")
+
+        if resource_uri:
+            res_read = client.rpc("resources/read", {"uri": resource_uri})
+            contents = res_read.get("contents", [])
+            if not contents or not contents[0].get("blob"):
+                raise AssertionError(f"resources/read {resource_uri} missing blob: {res_read}")
+
+        # 12d. Cleanup test export
+        del_res = extract_tool_json(client.call_tool("delete_exported_file", {"export_id": export_id}))
+        if del_res.get("deleted_count") != 1:
+            raise AssertionError(f"delete_exported_file did not delete {export_id}: {del_res}")
+
+        return (
+            f"HTTP & MCP chunked GLB verified ({len(http_bytes)}B, sha256={expected_sha[:12]}…) + deleted"
+        )
 
     mode_label = "Auth ON (token supplied)" if client.token else "Auth OFF (no token)"
     print(f"=== MeshForge MCP End-to-End Test ({args.url} | {mode_label}) ===")
     run_step("1. Auth Mode Verification", step_auth_check)
-    run_step("2. Initialize + Tools/Resources Discovery (26 Core Tools)", step_init_and_tools)
+    run_step("2. Initialize + Tools/Resources Discovery (33 Core Tools)", step_init_and_tools)
     run_step("3. Batch Build Low-Poly Composite", step_batch_build)
     run_step("4. Edit Mesh (Normal Select + Inset + Extrude)", step_edit_mesh)
     run_step("5. Dynamic Mod MCP Tools (Lava + Smoke)", step_mod_tools)
@@ -507,7 +687,9 @@ def main() -> int:
     run_step("7. Screenshot Overlay + Multiview Sheet (test_multiview.jpg)", step_screenshots_and_multiview)
     run_step("8. Phase 6 Timeline, Motion Preset, VFX & Bloom", step_animation_and_vfx)
     run_step("9. Storyboard Contact Sheet (test_storyboard.jpg) + Export Animated GLB", step_storyboard_and_export_anim)
-    run_step("10. Export Scene (.glb)", step_export_glb)
+    run_step("10. Join, Boolean Subtract, Separate, Bisect Split-2, Loop Cut", step_cut_slice_join_boolean)
+    run_step("11. Export Scene (.glb)", step_export_glb)
+    run_step("12. Self-Service Export + HTTP & Chunked MCP Download + SHA-256", step_self_service_export_and_download)
 
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)

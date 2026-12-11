@@ -15,11 +15,14 @@ import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.engine.StudioRuntimeRegistry
+import com.example.mcp.ExportFileManager
+import com.example.mcp.HttpByteRangeResult
 import com.example.mcp.McpAuthSource
 import com.example.mcp.McpBindMode
 import com.example.mcp.McpConfigStore
 import com.example.mcp.McpNetworkUtils
 import com.example.mcp.McpProtocolHandler
+import com.example.mcp.McpRequestContext
 import com.example.mcp.McpRuntimeCoordinator
 import com.example.mcp.McpServerState
 import com.example.mcp.McpToolExecutor
@@ -38,6 +41,7 @@ import io.ktor.server.request.header
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -53,6 +57,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.RandomAccessFile
 
 /**
  * Android Foreground Service hosting the Embedded Ktor CIO MCP Server.
@@ -64,6 +71,7 @@ class McpServerService : Service() {
     private val lifecycleMutex = Mutex()
 
     private lateinit var configStore: McpConfigStore
+    private lateinit var exportFileManager: ExportFileManager
     private lateinit var protocolHandler: McpProtocolHandler
 
     @Volatile
@@ -77,11 +85,13 @@ class McpServerService : Service() {
     override fun onCreate() {
         super.onCreate()
         configStore = McpConfigStore(applicationContext)
+        exportFileManager = StudioRuntimeRegistry.getExportFileManager(applicationContext)
         val executor = McpToolExecutor(
             appContext = applicationContext,
             commandBus = StudioRuntimeRegistry.commandBus,
             projectFileService = StudioRuntimeRegistry.projectFileService,
-            modRepository = StudioRuntimeRegistry.modRepository
+            modRepository = StudioRuntimeRegistry.modRepository,
+            exportFileManager = exportFileManager
         )
         protocolHandler = McpProtocolHandler(executor)
         serviceScope.launch {
@@ -145,16 +155,44 @@ class McpServerService : Service() {
         }
     }
 
-    private suspend fun handleMcpPost(call: ApplicationCall, pathToken: String?) {
+    private fun resolveRequestBaseUrl(call: ApplicationCall): String {
+        val state = McpRuntimeCoordinator.serverState.value
+        val fallbackHost = if (state.bindMode == McpBindMode.LAN) {
+            state.localWifiIp ?: McpNetworkUtils.getLocalWifiIpAddress() ?: "127.0.0.1"
+        } else {
+            "127.0.0.1"
+        }
+        return McpNetworkUtils.resolveBaseUrl(
+            forwardedProto = call.request.header("X-Forwarded-Proto"),
+            forwardedHost = call.request.header("X-Forwarded-Host"),
+            hostHeader = call.request.header(HttpHeaders.Host),
+            requestScheme = call.request.local.scheme,
+            fallbackHost = fallbackHost,
+            fallbackPort = state.port
+        )
+    }
+
+    private fun buildRequestContext(call: ApplicationCall): McpRequestContext =
+        McpRequestContext(
+            baseUrl = resolveRequestBaseUrl(call),
+            requireAuth = activeRequireAuth,
+            bearerToken = activeBearerToken
+        )
+
+    private fun authorizeHttpCall(call: ApplicationCall, pathToken: String? = null): McpAuthSource {
         val authHeader = call.request.header(HttpHeaders.Authorization)
         val queryToken = call.request.queryParameters["token"]
-        val authResult = McpConfigStore.authenticateRequest(
+        return McpConfigStore.authenticateRequest(
             requireAuth = activeRequireAuth,
             expectedToken = activeBearerToken,
             authorizationHeader = authHeader,
             queryToken = queryToken,
             pathToken = pathToken
         )
+    }
+
+    private suspend fun handleMcpPost(call: ApplicationCall, pathToken: String?) {
+        val authResult = authorizeHttpCall(call, pathToken)
 
         if (authResult == McpAuthSource.REJECTED) {
             McpRuntimeCoordinator.appendLog(
@@ -205,7 +243,8 @@ class McpServerService : Service() {
             return
         }
 
-        val response = protocolHandler.handleRequestBody(rawBody)
+        val requestContext = buildRequestContext(call)
+        val response = protocolHandler.handleRequestBody(rawBody, requestContext)
         if (response.body == null) {
             call.respond(HttpStatusCode.fromValue(response.statusCode))
         } else {
@@ -218,16 +257,7 @@ class McpServerService : Service() {
     }
 
     private suspend fun handleMcpGet(call: ApplicationCall, pathToken: String?) {
-        val authHeader = call.request.header(HttpHeaders.Authorization)
-        val queryToken = call.request.queryParameters["token"]
-        val authResult = McpConfigStore.authenticateRequest(
-            requireAuth = activeRequireAuth,
-            expectedToken = activeBearerToken,
-            authorizationHeader = authHeader,
-            queryToken = queryToken,
-            pathToken = pathToken
-        )
-        if (authResult == McpAuthSource.REJECTED) {
+        if (authorizeHttpCall(call, pathToken) == McpAuthSource.REJECTED) {
             call.respond(HttpStatusCode.Unauthorized)
             return
         }
@@ -242,6 +272,129 @@ class McpServerService : Service() {
             text = info.toString(),
             contentType = ContentType.Application.Json,
             status = HttpStatusCode.MethodNotAllowed
+        )
+    }
+
+    private suspend fun handleListExportsGet(call: ApplicationCall) {
+        if (authorizeHttpCall(call) == McpAuthSource.REJECTED) {
+            call.respondText(
+                text = JSONObject().put("ok", false).put("error", "Unauthorized: missing or invalid token").toString(),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.Unauthorized
+            )
+            return
+        }
+        val reqCtx = buildRequestContext(call)
+        val exports = exportFileManager.listExports()
+        val arr = JSONArray()
+        for (entry in exports) {
+            val url = McpNetworkUtils.buildDownloadUrl(
+                baseUrl = reqCtx.baseUrl,
+                exportId = entry.exportId,
+                filename = entry.filename,
+                requireAuth = reqCtx.requireAuth,
+                bearerToken = reqCtx.bearerToken
+            )
+            arr.put(entry.toJson(url))
+        }
+        val payload = JSONObject().apply {
+            put("ok", true)
+            put("count", exports.size)
+            put("base_url", reqCtx.baseUrl)
+            put("exports", arr)
+        }
+        call.respondText(
+            text = payload.toString(),
+            contentType = ContentType.Application.Json,
+            status = HttpStatusCode.OK
+        )
+    }
+
+    private suspend fun handleDownloadExportGet(call: ApplicationCall) {
+        if (authorizeHttpCall(call) == McpAuthSource.REJECTED) {
+            call.respondText(
+                text = JSONObject().put("ok", false).put("error", "Unauthorized: missing or invalid token").toString(),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.Unauthorized
+            )
+            return
+        }
+
+        val exportId = call.parameters["exportId"]
+        val entry = exportId?.let { exportFileManager.getExport(it) }
+        val file = exportId?.let { exportFileManager.getExportFile(it) }
+        if (entry == null || file == null || !file.isFile) {
+            call.respondText(
+                text = JSONObject().put("ok", false).put("error", "Export not found").toString(),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.NotFound
+            )
+            return
+        }
+
+        val reqFilename = call.parameters["filename"]
+        if (reqFilename != null && reqFilename != entry.filename) {
+            call.respondText(
+                text = JSONObject().put("ok", false).put("error", "Filename mismatch for export '${entry.exportId}'").toString(),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.NotFound
+            )
+            return
+        }
+
+        val totalLength = file.length()
+        val contentType = runCatching { ContentType.parse(entry.mimeType) }
+            .getOrDefault(ContentType.Application.OctetStream)
+
+        call.response.header(HttpHeaders.AcceptRanges, "bytes")
+        call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"${entry.filename}\"")
+        call.response.header("X-Content-SHA256", entry.sha256)
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+
+        when (val rangeRes = McpNetworkUtils.parseHttpByteRange(call.request.header(HttpHeaders.Range), totalLength)) {
+            HttpByteRangeResult.Unsatisfiable -> {
+                call.response.header(HttpHeaders.ContentRange, "bytes */$totalLength")
+                call.respond(HttpStatusCode.RequestedRangeNotSatisfiable)
+            }
+
+            is HttpByteRangeResult.Satisfiable -> {
+                val r = rangeRes.range
+                call.response.header(HttpHeaders.ContentRange, "bytes ${r.start}-${r.endInclusive}/$totalLength")
+                call.response.header(HttpHeaders.ContentLength, r.contentLength.toString())
+                call.respondOutputStream(contentType = contentType, status = HttpStatusCode.PartialContent) {
+                    val buf = ByteArray(16 * 1024)
+                    var remaining = r.contentLength
+                    RandomAccessFile(file, "r").use { raf ->
+                        raf.seek(r.start)
+                        while (remaining > 0L) {
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val n = raf.read(buf, 0, toRead)
+                            if (n <= 0) break
+                            write(buf, 0, n)
+                            remaining -= n
+                        }
+                    }
+                    flush()
+                }
+            }
+
+            HttpByteRangeResult.NoRange -> {
+                call.response.header(HttpHeaders.ContentLength, totalLength.toString())
+                call.respondOutputStream(contentType = contentType, status = HttpStatusCode.OK) {
+                    file.inputStream().use { input ->
+                        input.copyTo(this, bufferSize = 16 * 1024)
+                    }
+                    flush()
+                }
+            }
+        }
+
+        McpRuntimeCoordinator.appendLog(
+            method = "GET /exports",
+            toolName = entry.filename,
+            success = true,
+            durationMs = 0L,
+            summary = "Downloaded ${entry.filename} (${ExportFileManager.formatByteSize(totalLength)})"
         )
     }
 
@@ -297,6 +450,18 @@ class McpServerService : Service() {
 
                     get("/mcp/{token}") {
                         handleMcpGet(call, pathToken = call.parameters["token"])
+                    }
+
+                    get("/exports") {
+                        handleListExportsGet(call)
+                    }
+
+                    get("/exports/{exportId}") {
+                        handleDownloadExportGet(call)
+                    }
+
+                    get("/exports/{exportId}/{filename}") {
+                        handleDownloadExportGet(call)
                     }
                 }
             }

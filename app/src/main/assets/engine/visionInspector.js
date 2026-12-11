@@ -142,8 +142,7 @@ export class ViewportVisionInspector {
     const ud = this.sceneManager.aidsRoot?.userData || {};
     return {
       gridGroup: ud.gridGroup || null,
-      axesGroup: ud.axesGroup || null,
-      shadowPlane: ud.shadowPlane || null
+      axesGroup: ud.axesGroup || null
     };
   }
 
@@ -404,7 +403,7 @@ export class ViewportVisionInspector {
     this.renderer.getClearColor(clearColor);
     const clearAlpha = this.renderer.getClearAlpha();
 
-    const { gridGroup, axesGroup, shadowPlane } = this._getAidsGroups();
+    const { gridGroup, axesGroup } = this._getAidsGroups();
 
     const recordHelpers = [];
     for (const rec of this.sceneManager.records.values()) {
@@ -444,7 +443,6 @@ export class ViewportVisionInspector {
       gizmoVisible: this.transformControls.visible,
       gridVisible: gridGroup ? gridGroup.visible : true,
       axesVisible: axesGroup ? axesGroup.visible : true,
-      shadowPlaneVisible: shadowPlane ? shadowPlane.visible : true,
       editOverlayVisible: this.editController?.overlayGroup ? this.editController.overlayGroup.visible : null,
       recordHelpers
     };
@@ -497,10 +495,9 @@ export class ViewportVisionInspector {
     this.orbitControls.target.copy(saved.target);
     this.orbitControls.update();
 
-    const { gridGroup, axesGroup, shadowPlane } = this._getAidsGroups();
+    const { gridGroup, axesGroup } = this._getAidsGroups();
     if (gridGroup) gridGroup.visible = saved.gridVisible;
     if (axesGroup) axesGroup.visible = saved.axesVisible;
-    if (shadowPlane) shadowPlane.visible = saved.shadowPlaneVisible;
     this.transformControls.visible = saved.gizmoVisible;
     if (this.editController?.overlayGroup && saved.editOverlayVisible !== null) {
       this.editController.overlayGroup.visible = saved.editOverlayVisible;
@@ -530,7 +527,7 @@ export class ViewportVisionInspector {
   }
 
   _applyCleanRenderVisibility(cleanRender, hideGizmo, transparentBg) {
-    const { gridGroup, axesGroup, shadowPlane } = this._getAidsGroups();
+    const { gridGroup, axesGroup } = this._getAidsGroups();
     if (cleanRender) {
       if (gridGroup) gridGroup.visible = false;
       if (axesGroup) axesGroup.visible = false;
@@ -552,7 +549,6 @@ export class ViewportVisionInspector {
       this.scene.background = null;
       this.scene.fog = null;
       this.renderer.setClearColor(0x000000, 0);
-      if (shadowPlane) shadowPlane.visible = false;
     }
   }
 

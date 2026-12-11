@@ -3,6 +3,7 @@ import { GLTFExporter } from './vendor/GLTFExporter.js';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
 import { OBJExporter } from './vendor/OBJExporter.js';
 import { OBJLoader } from './vendor/OBJLoader.js';
+import { STLExporter } from './vendor/STLExporter.js';
 import { EditableMesh } from './editableMesh.js';
 
 function arrayBufferToBase64(buffer) {
@@ -56,7 +57,7 @@ function extractMaterialPbrFromThree(mat) {
 
 /**
  * 100% Offline 3D File I/O Manager backed by local GLTFExporter, GLTFLoader,
- * OBJExporter, OBJLoader, and structured .pblend JSON serialization.
+ * OBJExporter, OBJLoader, STLExporter, and structured .pblend JSON serialization.
  */
 export class SceneIOManager {
   constructor(sceneManager) {
@@ -65,23 +66,56 @@ export class SceneIOManager {
     this.gltfLoader = new GLTFLoader();
     this.objExporter = new OBJExporter();
     this.objLoader = new OBJLoader();
+    this.stlExporter = new STLExporter();
+  }
+
+  _expandFilterSet(rawIds) {
+    if (!Array.isArray(rawIds) || rawIds.length === 0) return null;
+    const sm = this.sceneManager;
+    const result = new Set();
+    const queue = rawIds.map((id) => String(id).trim()).filter(Boolean);
+    while (queue.length > 0) {
+      const id = queue.shift();
+      if (!sm.records.has(id) || result.has(id)) continue;
+      result.add(id);
+      const rec = sm.records.get(id);
+      if (rec && (rec.meta.primitiveType === 'group' || rec.meta.primitiveType === 'joint')) {
+        for (const candidateId of sm.orderedIds) {
+          const child = sm.records.get(candidateId);
+          if (child && child.meta.parentId === id && !result.has(candidateId)) {
+            queue.push(candidateId);
+          }
+        }
+      }
+    }
+    return result;
   }
 
   /**
    * Builds a clean export-only Three.js hierarchy containing user meshes with full PBR materials
    * and user lights, omitting selection outlines, gizmos, and viewport helpers.
    */
-  _buildCleanExportRoot(includeLights = true) {
+  _buildCleanExportRoot(includeLights = true, objectIds = null) {
     const exportRoot = new THREE.Group();
     exportRoot.name = 'MeshForgeScene';
 
+    const filterSet = this._expandFilterSet(objectIds);
     const clonesById = new Map();
     const sm = this.sceneManager;
     let meshCount = 0;
 
+    if (sm.sceneRoot) {
+      sm.sceneRoot.updateMatrixWorld(true);
+    }
+
     for (const id of sm.orderedIds) {
       const rec = sm.records.get(id);
-      if (!rec || !rec.meta.visible) continue;
+      if (!rec) continue;
+      if (filterSet) {
+        if (!filterSet.has(id)) continue;
+      } else if (!rec.meta.visible) {
+        continue;
+      }
 
       let node = null;
       if (rec.editableMesh && rec.object3d.isMesh) {
@@ -93,25 +127,40 @@ export class SceneIOManager {
         node = new THREE.Group();
       } else if (includeLights && rec.lightInstance) {
         if (rec.meta.primitiveType === 'directional_light') {
-          const dl = new THREE.DirectionalLight(rec.meta.light.color, rec.meta.light.intensity);
-          node = dl;
+          node = new THREE.DirectionalLight(rec.meta.light.color, rec.meta.light.intensity);
         } else if (rec.meta.primitiveType === 'point_light') {
-          const pl = new THREE.PointLight(
+          node = new THREE.PointLight(
             rec.meta.light.color,
             rec.meta.light.intensity,
             rec.meta.light.distance,
             rec.meta.light.decay
           );
-          node = pl;
         }
       }
 
       if (!node) continue;
       node.name = rec.meta.name;
-      node.position.copy(rec.object3d.position);
-      node.rotation.copy(rec.object3d.rotation);
-      node.scale.copy(rec.object3d.scale);
-      clonesById.set(id, { node, parentId: rec.meta.parentId });
+
+      const keepParentInExport = rec.meta.parentId && (!filterSet || filterSet.has(rec.meta.parentId));
+      if (keepParentInExport) {
+        node.position.copy(rec.object3d.position);
+        node.rotation.copy(rec.object3d.rotation);
+        node.scale.copy(rec.object3d.scale);
+      } else {
+        rec.object3d.updateWorldMatrix(true, false);
+        const worldPos = new THREE.Vector3();
+        const worldQuat = new THREE.Quaternion();
+        const worldScale = new THREE.Vector3();
+        rec.object3d.matrixWorld.decompose(worldPos, worldQuat, worldScale);
+        node.position.copy(worldPos);
+        node.quaternion.copy(worldQuat);
+        node.scale.copy(worldScale);
+      }
+
+      clonesById.set(id, {
+        node,
+        parentId: keepParentInExport ? rec.meta.parentId : null
+      });
     }
 
     for (const { node, parentId } of clonesById.values()) {
@@ -192,34 +241,45 @@ export class SceneIOManager {
   }
 
   async exportGlb(opts = {}) {
-    const { exportRoot, meshCount } = this._buildCleanExportRoot(true);
+    const objectIds = opts.objectIds || opts.object_ids || null;
+    const { exportRoot, meshCount } = this._buildCleanExportRoot(true, objectIds);
     if (meshCount === 0) {
       this._disposeExportRoot(exportRoot);
       throw new Error('No visible mesh objects to export');
     }
 
+    const binary = opts.binary !== false;
     const includeAnimations = opts.includeAnimations !== false;
     const animations = includeAnimations && this.sceneManager.animationEngine
       ? this.sceneManager.animationEngine.buildAnimationClips(opts.clipName || 'MeshForgeAnimation')
       : [];
 
     try {
-      const arrayBuffer = await new Promise((resolve, reject) => {
+      const parsed = await new Promise((resolve, reject) => {
         this.gltfExporter.parse(
           exportRoot,
-          (result) => {
-            if (result instanceof ArrayBuffer) {
-              resolve(result);
-            } else {
-              const text = JSON.stringify(result);
-              resolve(new TextEncoder().encode(text).buffer);
-            }
-          },
+          (result) => resolve(result),
           (err) => reject(err || new Error('GLTFExporter failed')),
-          { binary: true, onlyVisible: true, animations }
+          { binary, onlyVisible: !objectIds, animations }
         );
       });
 
+      if (!binary) {
+        const gltfText = typeof parsed === 'string' ? parsed : JSON.stringify(parsed, null, 2);
+        const bytes = new TextEncoder().encode(gltfText);
+        return {
+          gltfText,
+          base64: arrayBufferToBase64(bytes.buffer),
+          byteLength: bytes.byteLength,
+          meshCount,
+          animationClipCount: animations.length,
+          hasAnimations: animations.length > 0
+        };
+      }
+
+      const arrayBuffer = parsed instanceof ArrayBuffer
+        ? parsed
+        : new TextEncoder().encode(JSON.stringify(parsed)).buffer;
       const base64 = arrayBufferToBase64(arrayBuffer);
       return {
         base64,
@@ -233,8 +293,13 @@ export class SceneIOManager {
     }
   }
 
-  exportObj() {
-    const { exportRoot, meshCount } = this._buildCleanExportRoot(false);
+  async exportGltf(opts = {}) {
+    return this.exportGlb({ ...(opts || {}), binary: false });
+  }
+
+  exportObj(opts = {}) {
+    const objectIds = opts?.objectIds || opts?.object_ids || null;
+    const { exportRoot, meshCount } = this._buildCleanExportRoot(false, objectIds);
     if (meshCount === 0) {
       this._disposeExportRoot(exportRoot);
       throw new Error('No visible mesh objects to export');
@@ -246,6 +311,40 @@ export class SceneIOManager {
         objText,
         byteLength: objText.length,
         meshCount
+      };
+    } finally {
+      this._disposeExportRoot(exportRoot);
+    }
+  }
+
+  exportStl(opts = {}) {
+    const objectIds = opts?.objectIds || opts?.object_ids || null;
+    const { exportRoot, meshCount } = this._buildCleanExportRoot(false, objectIds);
+    if (meshCount === 0) {
+      this._disposeExportRoot(exportRoot);
+      throw new Error('No visible mesh objects to export');
+    }
+
+    const binary = opts?.binary !== false;
+    try {
+      const parsed = this.stlExporter.parse(exportRoot, { binary });
+      if (binary && parsed && parsed.buffer instanceof ArrayBuffer) {
+        const buf = parsed.buffer.slice(parsed.byteOffset, parsed.byteOffset + parsed.byteLength);
+        return {
+          base64: arrayBufferToBase64(buf),
+          byteLength: buf.byteLength,
+          meshCount,
+          binary: true
+        };
+      }
+      const stlText = String(parsed || '');
+      const bytes = new TextEncoder().encode(stlText);
+      return {
+        stlText,
+        base64: arrayBufferToBase64(bytes.buffer),
+        byteLength: bytes.byteLength,
+        meshCount,
+        binary: false
       };
     } finally {
       this._disposeExportRoot(exportRoot);

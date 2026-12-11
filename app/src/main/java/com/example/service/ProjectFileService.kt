@@ -286,6 +286,152 @@ class ProjectFileService(
     }
 
     /**
+     * Self-service AI export entry point writing directly into ExportFileManager (`mcp_exports/`)
+     * for all supported formats: glb, gltf, obj, stl, pblend, png_render, mp4_animation.
+     */
+    suspend fun exportManagedAsset(
+        context: Context,
+        exportFileManager: com.example.mcp.ExportFileManager,
+        format: String,
+        filename: String? = null,
+        objectIds: List<String>? = null,
+        resolution: VideoResolution = VideoResolution.HD_720P,
+        fps: Int? = null,
+        width: Int? = null,
+        height: Int? = null,
+        cleanRender: Boolean = true,
+        onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<com.example.mcp.ExportEntry> {
+        val managedFormat = com.example.mcp.ManagedExportFormat.fromToolInput(format)
+            ?: return Result.failure(
+                IllegalArgumentException(
+                    "Unsupported export format '$format' (use glb, gltf, obj, stl, pblend, png_render, or mp4_animation)"
+                )
+            )
+
+        val objectIdsArray = objectIds?.takeIf { it.isNotEmpty() }?.let { org.json.JSONArray(it) }
+
+        if (managedFormat == com.example.mcp.ManagedExportFormat.MP4) {
+            val effectiveRes = if ((width ?: 0) >= 1900 || (height ?: 0) >= 1080) {
+                VideoResolution.FHD_1080P
+            } else {
+                resolution
+            }
+            val tempFile = File(context.cacheDir, "mcp_anim_${System.currentTimeMillis()}.mp4")
+            return try {
+                val res = mp4Encoder.encodeAnimationToMp4(
+                    outputFile = tempFile,
+                    resolution = effectiveRes,
+                    fpsOverride = fps,
+                    onProgress = onProgress
+                )
+                res.mapCatching { mp4File ->
+                    withContext(Dispatchers.IO) {
+                        exportFileManager.registerExistingFile(
+                            sourceFile = mp4File,
+                            requestedFilename = filename,
+                            format = com.example.mcp.ManagedExportFormat.MP4,
+                            move = true
+                        )
+                    }
+                }
+            } finally {
+                runCatching { if (tempFile.exists()) tempFile.delete() }
+            }
+        }
+
+        val bytes: ByteArray = when (managedFormat) {
+            com.example.mcp.ManagedExportFormat.GLB -> {
+                val payload = JSONObject().apply {
+                    if (objectIdsArray != null) put("objectIds", objectIdsArray)
+                }
+                val res = commandBus.dispatch(CommandProtocol.IO_EXPORT_GLB, payload, timeoutMs = IO_TIMEOUT_MS)
+                if (!res.ok) return Result.failure(IllegalStateException(res.error ?: "GLB export failed"))
+                Base64.decode(res.result.optString("base64"), Base64.DEFAULT)
+            }
+
+            com.example.mcp.ManagedExportFormat.GLTF -> {
+                val payload = JSONObject().apply {
+                    if (objectIdsArray != null) put("objectIds", objectIdsArray)
+                }
+                val res = commandBus.dispatch(CommandProtocol.IO_EXPORT_GLTF, payload, timeoutMs = IO_TIMEOUT_MS)
+                if (!res.ok) return Result.failure(IllegalStateException(res.error ?: "glTF export failed"))
+                val gltfText = res.result.optString("gltfText")
+                if (gltfText.isNotBlank()) {
+                    gltfText.toByteArray(StandardCharsets.UTF_8)
+                } else {
+                    Base64.decode(res.result.optString("base64"), Base64.DEFAULT)
+                }
+            }
+
+            com.example.mcp.ManagedExportFormat.OBJ -> {
+                val payload = JSONObject().apply {
+                    if (objectIdsArray != null) put("objectIds", objectIdsArray)
+                }
+                val res = commandBus.dispatch(CommandProtocol.IO_EXPORT_OBJ, payload, timeoutMs = IO_TIMEOUT_MS)
+                if (!res.ok) return Result.failure(IllegalStateException(res.error ?: "OBJ export failed"))
+                res.result.optString("objText").toByteArray(StandardCharsets.UTF_8)
+            }
+
+            com.example.mcp.ManagedExportFormat.STL -> {
+                val payload = JSONObject().apply {
+                    if (objectIdsArray != null) put("objectIds", objectIdsArray)
+                    put("binary", true)
+                }
+                val res = commandBus.dispatch(CommandProtocol.IO_EXPORT_STL, payload, timeoutMs = IO_TIMEOUT_MS)
+                if (!res.ok) return Result.failure(IllegalStateException(res.error ?: "STL export failed"))
+                val b64 = res.result.optString("base64")
+                if (b64.isNotBlank()) {
+                    Base64.decode(b64, Base64.DEFAULT)
+                } else {
+                    res.result.optString("stlText").toByteArray(StandardCharsets.UTF_8)
+                }
+            }
+
+            com.example.mcp.ManagedExportFormat.PBLEND -> {
+                val res = commandBus.dispatch(CommandProtocol.PROJECT_EXPORT_PBLEND, timeoutMs = IO_TIMEOUT_MS)
+                if (!res.ok) return Result.failure(IllegalStateException(res.error ?: "Project export failed"))
+                res.result.optString("json").toByteArray(StandardCharsets.UTF_8)
+            }
+
+            com.example.mcp.ManagedExportFormat.PNG -> {
+                val payload = JSONObject().apply {
+                    put("width", (width ?: 1024).coerceIn(64, 1920))
+                    put("height", (height ?: 1024).coerceIn(64, 1920))
+                    put("format", "png")
+                    put("clean_render", cleanRender)
+                    put("hide_gizmo", true)
+                }
+                val res = commandBus.dispatch(
+                    CommandProtocol.VIEWPORT_CAPTURE_SCREENSHOT,
+                    payload,
+                    timeoutMs = IO_TIMEOUT_MS
+                )
+                if (!res.ok) return Result.failure(IllegalStateException(res.error ?: "PNG render failed"))
+                val b64 = res.result.optString("base64")
+                if (b64.isBlank()) return Result.failure(IllegalStateException("Empty PNG render output"))
+                Base64.decode(b64, Base64.DEFAULT)
+            }
+
+            com.example.mcp.ManagedExportFormat.MP4 -> ByteArray(0)
+        }
+
+        if (bytes.isEmpty()) {
+            return Result.failure(IllegalStateException("Exported ${managedFormat.wireFormat} output was empty"))
+        }
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                exportFileManager.registerBytes(
+                    bytes = bytes,
+                    requestedFilename = filename,
+                    format = managedFormat
+                )
+            }
+        }
+    }
+
+    /**
      * Internal local export entry point prepared for Phase 4 Embedded MCP Server tool calls.
      * Writes sanitized output into app-scoped external exports directory via SceneCommandBus.
      */

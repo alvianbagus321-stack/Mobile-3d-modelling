@@ -19,13 +19,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMerge
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.JoinInner
+import androidx.compose.material.icons.filled.JoinLeft
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
@@ -92,10 +98,17 @@ fun OutlinerPanel(
     onRequestParent: (SceneObject) -> Unit,
     onClearParent: (String) -> Unit,
     onGroupSelected: () -> Unit,
+    onJoinSelected: () -> Unit,
+    onBooleanSelected: (String) -> Unit,
+    onOpenSliceBar: () -> Unit,
+    onSeparateLooseParts: () -> Unit,
     onAddLight: (PrimitiveType) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val collapsedParents = remember { mutableStateMapOf<String, Boolean>() }
+    val selectedMeshCount = remember(objects, selectedIds) {
+        objects.count { it.id in selectedIds && it.primitiveType.isMesh }
+    }
 
     val flattenedNodes = remember(objects, collapsedParents.toMap()) {
         val childrenByParent = objects.groupBy { it.parentId }
@@ -120,7 +133,7 @@ fun OutlinerPanel(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Outliner Quick Action Bar (Group / Duplicate / Delete + Quick Lights)
+        // Outliner Quick Action Bar (Join / Boolean / Slice / Group / Duplicate / Delete + Quick Lights)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -129,6 +142,57 @@ fun OutlinerPanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val hasSelection = selectedIds.isNotEmpty()
+            if (selectedMeshCount >= 2) {
+                OutlinerActionChip(
+                    icon = Icons.AutoMirrored.Filled.CallMerge,
+                    label = stringResource(R.string.action_join),
+                    enabled = true,
+                    tint = StudioCyan,
+                    testTag = "outliner_join_button",
+                    onClick = onJoinSelected
+                )
+                OutlinerActionChip(
+                    icon = Icons.Filled.LayersClear,
+                    label = stringResource(R.string.action_bool_cut),
+                    enabled = true,
+                    tint = DangerRed,
+                    testTag = "outliner_bool_cut_button",
+                    onClick = { onBooleanSelected("subtract") }
+                )
+                OutlinerActionChip(
+                    icon = Icons.Filled.JoinLeft,
+                    label = stringResource(R.string.action_bool_union),
+                    enabled = true,
+                    tint = BlenderOrange,
+                    testTag = "outliner_bool_union_button",
+                    onClick = { onBooleanSelected("union") }
+                )
+                OutlinerActionChip(
+                    icon = Icons.Filled.JoinInner,
+                    label = stringResource(R.string.action_bool_intersect),
+                    enabled = true,
+                    tint = StudioCyan,
+                    testTag = "outliner_bool_intersect_button",
+                    onClick = { onBooleanSelected("intersect") }
+                )
+            } else if (selectedMeshCount == 1) {
+                OutlinerActionChip(
+                    icon = Icons.Filled.ContentCut,
+                    label = stringResource(R.string.action_bisect),
+                    enabled = true,
+                    tint = BlenderOrange,
+                    testTag = "outliner_slice_button",
+                    onClick = onOpenSliceBar
+                )
+                OutlinerActionChip(
+                    icon = Icons.AutoMirrored.Filled.CallSplit,
+                    label = stringResource(R.string.action_sep_loose),
+                    enabled = true,
+                    tint = StudioCyan,
+                    testTag = "outliner_loose_parts_button",
+                    onClick = onSeparateLooseParts
+                )
+            }
             OutlinerActionChip(
                 icon = Icons.Filled.AccountTree,
                 label = stringResource(R.string.action_group),

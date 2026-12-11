@@ -51,10 +51,12 @@ import com.example.data.ShadingMode
 import com.example.data.WorkspaceMode
 import com.example.service.VideoResolution
 import com.example.ui.components.AddPrimitiveSheet
+import com.example.ui.components.BisectSliceParamBar
 import com.example.ui.components.EditOperationParamBar
 import com.example.ui.components.EditSelectionModeBar
 import com.example.ui.components.LeftToolDock
 import com.example.ui.components.McpConsoleSheet
+import com.example.ui.components.ObjectMeshOpsStrip
 import com.example.ui.components.ParentPickerDialog
 import com.example.ui.components.PerformanceHudOverlay
 import com.example.ui.components.ProjectFileSheet
@@ -142,6 +144,17 @@ fun StudioScreen(
         }
     }
 
+    var pendingExportSaveId by remember { mutableStateOf<String?>(null) }
+    val saveManagedExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val exportId = pendingExportSaveId
+        pendingExportSaveId = null
+        if (uri != null && !exportId.isNullOrBlank()) {
+            viewModel.saveExportedFileToUri(context, exportId, uri)
+        }
+    }
+
     // Android 13+ notification permission launcher for Foreground Service notification
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -174,6 +187,7 @@ fun StudioScreen(
             uiState.renameTarget != null ||
             uiState.parentTarget != null ||
             uiState.activeEditOpBar != EditOpBarMode.NONE ||
+            uiState.showSliceBar ||
             uiState.isEditMode
     ) {
         when {
@@ -183,6 +197,7 @@ fun StudioScreen(
             uiState.showFileSheet -> viewModel.dismissFileSheet()
             uiState.showAddPrimitiveSheet -> viewModel.dismissAddPrimitiveSheet()
             uiState.activeEditOpBar != EditOpBarMode.NONE -> viewModel.dismissEditOpBar()
+            uiState.showSliceBar -> viewModel.dismissSliceBar()
             uiState.isDrawerExpanded -> viewModel.setDrawerExpanded(false)
             uiState.isEditMode -> viewModel.selectWorkspaceMode(WorkspaceMode.OBJECT)
         }
@@ -196,6 +211,9 @@ fun StudioScreen(
         val canEnterEditMode = uiState.scene.activeObject?.let {
             it.primitiveType.isMesh && !it.locked
         } == true
+        val selectedMeshObjects = remember(uiState.scene.objects, uiState.scene.selectedIds) {
+            uiState.scene.objects.filter { it.id in uiState.scene.selectedIds && it.primitiveType.isMesh }
+        }
 
         // Sync Landscape Side Inspector state to WebGL HUD so Axis Gizmo never overlaps the inspector
         LaunchedEffect(isLandscape, uiState.isDrawerExpanded, uiState.isEngineReady) {
@@ -275,7 +293,11 @@ fun StudioScreen(
             onExtrudeClick = { viewModel.toggleEditOpBar(EditOpBarMode.EXTRUDE) },
             onInsetClick = { viewModel.toggleEditOpBar(EditOpBarMode.INSET) },
             onSubdivideClick = viewModel::applySubdivide,
+            onLoopCutClick = { viewModel.toggleEditOpBar(EditOpBarMode.LOOP_CUT) },
+            onKnifeClick = { viewModel.toggleEditOpBar(EditOpBarMode.KNIFE_SPLIT) },
+            onSeparateClick = { viewModel.separateEditSelection("by_selection") },
             onMergeClick = viewModel::applyMergeVertices,
+            onMergeByDistanceClick = { viewModel.toggleEditOpBar(EditOpBarMode.MERGE_BY_DISTANCE) },
             onDeleteEditClick = viewModel::applyDeleteEditSelection,
             maxDockHeight = maxDockHeight,
             modifier = Modifier
@@ -365,7 +387,38 @@ fun StudioScreen(
                         mode = uiState.activeEditOpBar,
                         onApplyExtrude = viewModel::applyExtrude,
                         onApplyInset = viewModel::applyInset,
+                        onPreviewLoopCut = viewModel::previewLoopCut,
+                        onApplyLoopCut = viewModel::applyLoopCut,
+                        onApplyKnifeSplit = viewModel::applyKnifeSplit,
+                        onSeparateSelection = { viewModel.separateEditSelection("by_selection") },
+                        onApplyMergeByDistance = viewModel::applyMergeByDistance,
                         onDismiss = viewModel::dismissEditOpBar
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = !uiState.isEditMode && uiState.showSliceBar && selectedMeshObjects.size == 1,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 }
+                ) {
+                    BisectSliceParamBar(
+                        targetObjectName = selectedMeshObjects.firstOrNull()?.name ?: "Mesh",
+                        onApplyBisect = viewModel::applyBisectObject,
+                        onDismiss = viewModel::dismissSliceBar
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = !uiState.isEditMode && !uiState.showSliceBar && selectedMeshObjects.isNotEmpty(),
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 }
+                ) {
+                    ObjectMeshOpsStrip(
+                        selectedMeshCount = selectedMeshObjects.size,
+                        onJoinSelected = viewModel::joinSelectedObjects,
+                        onBooleanSelected = viewModel::booleanSelectedObjects,
+                        onOpenSliceBar = viewModel::toggleSliceBar,
+                        onSeparateLooseParts = { viewModel.separateEditSelection("by_loose_parts") }
                     )
                 }
 
@@ -425,6 +478,10 @@ fun StudioScreen(
                 onRequestParent = viewModel::requestParentPicker,
                 onClearParent = { id -> viewModel.setParent(id, null) },
                 onGroupSelected = viewModel::groupSelectedObjects,
+                onJoinSelected = viewModel::joinSelectedObjects,
+                onBooleanSelected = viewModel::booleanSelectedObjects,
+                onOpenSliceBar = viewModel::toggleSliceBar,
+                onSeparateLooseParts = { viewModel.separateEditSelection("by_loose_parts") },
                 onAddLight = viewModel::addLight,
                 onTransformChange = viewModel::updateObjectTransform,
                 onResetTransform = viewModel::resetActiveTransform,
@@ -486,7 +543,39 @@ fun StudioScreen(
                         mode = uiState.activeEditOpBar,
                         onApplyExtrude = viewModel::applyExtrude,
                         onApplyInset = viewModel::applyInset,
+                        onPreviewLoopCut = viewModel::previewLoopCut,
+                        onApplyLoopCut = viewModel::applyLoopCut,
+                        onApplyKnifeSplit = viewModel::applyKnifeSplit,
+                        onSeparateSelection = { viewModel.separateEditSelection("by_selection") },
+                        onApplyMergeByDistance = viewModel::applyMergeByDistance,
                         onDismiss = viewModel::dismissEditOpBar
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = !uiState.isEditMode && uiState.showSliceBar && selectedMeshObjects.size == 1,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 }
+                ) {
+                    BisectSliceParamBar(
+                        targetObjectName = selectedMeshObjects.firstOrNull()?.name ?: "Mesh",
+                        onApplyBisect = viewModel::applyBisectObject,
+                        onDismiss = viewModel::dismissSliceBar
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = !uiState.isEditMode && !uiState.showSliceBar && selectedMeshObjects.isNotEmpty() && !uiState.isDrawerExpanded,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 }
+                ) {
+                    ObjectMeshOpsStrip(
+                        selectedMeshCount = selectedMeshObjects.size,
+                        onJoinSelected = viewModel::joinSelectedObjects,
+                        onBooleanSelected = viewModel::booleanSelectedObjects,
+                        onOpenSliceBar = viewModel::toggleSliceBar,
+                        onSeparateLooseParts = { viewModel.separateEditSelection("by_loose_parts") },
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
 
@@ -546,6 +635,10 @@ fun StudioScreen(
                     onRequestParent = viewModel::requestParentPicker,
                     onClearParent = { id -> viewModel.setParent(id, null) },
                     onGroupSelected = viewModel::groupSelectedObjects,
+                    onJoinSelected = viewModel::joinSelectedObjects,
+                    onBooleanSelected = viewModel::booleanSelectedObjects,
+                    onOpenSliceBar = viewModel::toggleSliceBar,
+                    onSeparateLooseParts = { viewModel.separateEditSelection("by_loose_parts") },
                     onAddLight = viewModel::addLight,
                     onTransformChange = viewModel::updateObjectTransform,
                     onResetTransform = viewModel::resetActiveTransform,
@@ -696,6 +789,14 @@ fun StudioScreen(
             serverState = uiState.mcpServerState,
             logs = uiState.mcpLogs,
             tools = uiState.registeredMcpTools,
+            exportedFiles = uiState.exportedFiles,
+            onResolveExportDownloadUrl = viewModel::buildExportDownloadUrl,
+            onSaveExportToPhone = { entry ->
+                pendingExportSaveId = entry.exportId
+                saveManagedExportLauncher.launch(entry.filename)
+            },
+            onShareExport = { entry -> viewModel.shareExportedFile(context, entry) },
+            onClearAllExports = { viewModel.clearAllExports(context) },
             onToggleServer = { enable ->
                 if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val granted = ContextCompat.checkSelfPermission(
