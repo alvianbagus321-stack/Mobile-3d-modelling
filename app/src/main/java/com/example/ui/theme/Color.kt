@@ -2,29 +2,30 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// MeshForge Pro Dark Studio Palette (Blender-inspired)
-val ViewportDark = Color(0xFF14161A)
-val PanelDark = Color(0xFF1D2026)
-val PanelDarkTranslucent = Color(0xEB1D2026)
-val SurfaceElevated = Color(0xFF272C35)
-val SurfaceHover = Color(0xFF323846)
-val BorderHairline = Color(0xFF343B48)
+// Blender-Inspired Obsidian Dark Palette (synced with StudioTokens)
+val ViewportDark = Color(0xFF0B0D11)
+val PanelDark = Color(0xFF14171E)
+val PanelDarkTranslucent = Color(0xDB14171E) // ~86% alpha floating obsidian glass
+val SurfaceElevated = Color(0xFF1B1F29)
+val SurfaceHover = Color(0xFF232836)
+val BorderHairline = Color(0xFF262B36)
 
-val BlenderOrange = Color(0xFFFF8C2A)
-val BlenderOrangeContainer = Color(0xFF472910)
-val BlenderOrangeOnContainer = Color(0xFFFFD5B0)
+val BlenderOrange = Color(0xFFFF5A00)
+val BlenderOrangeContainer = Color(0xFF3A1A09)
+val BlenderOrangeOnContainer = Color(0xFFFFD8C2)
 
 val StudioCyan = Color(0xFF38BDF8)
-val StudioCyanContainer = Color(0xFF103247)
+val StudioCyanContainer = Color(0xFF112C3C)
+
+val TextPrimary = Color(0xFFF1F5F9)
+val TextSecondary = Color(0xFF94A3B8)
+val TextMuted = Color(0xFF64748B)
 
 val AxisXRed = Color(0xFFEF4444)
 val AxisYGreen = Color(0xFF22C55E)
 val AxisZBlue = Color(0xFF3B82F6)
 
-val TextPrimary = Color(0xFFF1F5F9)
-val TextSecondary = Color(0xFFA0AEC0)
-val TextMuted = Color(0xFF6B778C)
-
-val DangerRed = Color(0xFFF87171)
-val DangerContainer = Color(0xFF3F1D21)
-val SuccessGreen = Color(0xFF34D399)
+val DangerRed = Color(0xFFEF4444)
+val DangerContainer = Color(0xFF3E1820)
+val WarningAmber = Color(0xFFF59E0B)
+val SuccessGreen = Color(0xFF22C55E)

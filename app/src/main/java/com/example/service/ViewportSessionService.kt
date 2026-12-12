@@ -407,8 +407,51 @@ class ViewportSessionService(
 
     // ==================== MATERIAL PBR & LIGHTING ====================
 
-    suspend fun updateMaterial(objectId: String, material: com.example.data.MaterialPbr): CommandResult =
-        commandBus.dispatch(CommandProtocol.MATERIAL_UPDATE, material.toJson(objectId))
+    suspend fun updateMaterial(
+        objectId: String,
+        material: com.example.data.MaterialPbr,
+        objectIds: List<String>? = null
+    ): CommandResult =
+        commandBus.dispatch(CommandProtocol.MATERIAL_UPDATE, material.toJson(objectId, objectIds))
+
+    suspend fun applyBuiltInMaterialPreset(
+        presetId: String,
+        objectIds: List<String>
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            if (objectIds.isNotEmpty()) put("ids", JSONArray(objectIds))
+            put("preset", presetId)
+        }
+        return commandBus.dispatch(CommandProtocol.MATERIAL_UPDATE, payload)
+    }
+
+    suspend fun configureEnvironment(
+        preset: String? = null,
+        envIntensity: Float? = null
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            if (!preset.isNullOrBlank()) put("preset", preset)
+            if (envIntensity != null) put("envIntensity", envIntensity.toDouble())
+        }
+        return commandBus.dispatch(CommandProtocol.ENVIRONMENT_CONFIGURE, payload)
+    }
+
+    suspend fun applyMeshModifier(
+        objectId: String,
+        modifier: String = "solidify",
+        thickness: Float = 0.08f,
+        offset: Float = -1.0f,
+        fillRim: Boolean = true
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            put("objectId", objectId)
+            put("modifier", modifier)
+            put("thickness", thickness.toDouble())
+            put("offset", offset.toDouble())
+            put("fillRim", fillRim)
+        }
+        return commandBus.dispatch(CommandProtocol.MESH_APPLY_MODIFIER, payload)
+    }
 
     suspend fun addLight(type: com.example.data.PrimitiveType): CommandResult {
         val payload = JSONObject().put("type", type.wireName)
@@ -429,6 +472,158 @@ class ViewportSessionService(
     suspend fun setSideInspectorOpen(open: Boolean): CommandResult {
         val payload = JSONObject().put("sideInspectorOpen", open)
         return commandBus.dispatch(CommandProtocol.VIEWPORT_SET_LAYOUT, payload)
+    }
+
+    suspend fun setViewportLayout(
+        sideInspectorOpen: Boolean,
+        rightInsetDp: Int,
+        topInsetDp: Int,
+        zenMode: Boolean
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            put("sideInspectorOpen", sideInspectorOpen)
+            put("rightInsetDp", rightInsetDp)
+            put("topInsetDp", topInsetDp)
+            put("zenMode", zenMode)
+        }
+        return commandBus.dispatch(CommandProtocol.VIEWPORT_SET_LAYOUT, payload)
+    }
+
+    // ==================== PARTICLE EMITTER SYSTEM ====================
+
+    suspend fun createParticleEmitter(
+        preset: String = "fire",
+        name: String? = null,
+        config: JSONObject? = null,
+        parentId: String? = null
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            put("preset", preset)
+            if (!name.isNullOrBlank()) put("name", name)
+            if (config != null) put("config", config)
+            if (!parentId.isNullOrBlank()) put("parentId", parentId)
+        }
+        return commandBus.dispatch(CommandProtocol.PARTICLE_CREATE, payload)
+    }
+
+    suspend fun updateParticleEmitter(
+        emitterId: String,
+        patch: JSONObject
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            put("emitterId", emitterId)
+            put("config", patch)
+        }
+        return commandBus.dispatch(CommandProtocol.PARTICLE_UPDATE, payload)
+    }
+
+    suspend fun triggerParticleBurst(emitterId: String, count: Int? = null): CommandResult {
+        val payload = JSONObject().apply {
+            put("emitterId", emitterId)
+            if (count != null) put("count", count)
+        }
+        return commandBus.dispatch(CommandProtocol.PARTICLE_TRIGGER_BURST, payload)
+    }
+
+    suspend fun resetParticleEmitter(emitterId: String): CommandResult {
+        val payload = JSONObject().put("emitterId", emitterId)
+        return commandBus.dispatch(CommandProtocol.PARTICLE_RESET, payload)
+    }
+
+    suspend fun deleteParticleEmitter(emitterId: String): CommandResult {
+        val payload = JSONObject().put("emitterId", emitterId)
+        return commandBus.dispatch(CommandProtocol.PARTICLE_DELETE, payload)
+    }
+
+    // ==================== IN-APP SCRIPTING ENGINE ====================
+
+    suspend fun runScript(
+        code: String,
+        scriptId: String = "default_script",
+        name: String? = null,
+        replacePrevious: Boolean = true,
+        saveToProject: Boolean = false,
+        autoRunOnLoad: Boolean = false
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            put("code", code)
+            put("scriptId", scriptId)
+            if (!name.isNullOrBlank()) put("name", name)
+            put("replacePrevious", replacePrevious)
+            put("saveToProject", saveToProject)
+            put("autoRunOnLoad", autoRunOnLoad)
+        }
+        return commandBus.dispatch(CommandProtocol.SCRIPT_RUN, payload, timeoutMs = 15_000L)
+    }
+
+    suspend fun stopScript(scriptId: String, removeCreatedObjects: Boolean = true): CommandResult {
+        val payload = JSONObject().apply {
+            put("scriptId", scriptId)
+            put("removeCreatedObjects", removeCreatedObjects)
+        }
+        return commandBus.dispatch(CommandProtocol.SCRIPT_STOP, payload)
+    }
+
+    suspend fun stopAllScripts(removeCreatedObjects: Boolean = true): CommandResult {
+        val payload = JSONObject().put("removeCreatedObjects", removeCreatedObjects)
+        return commandBus.dispatch(CommandProtocol.SCRIPT_STOP_ALL, payload)
+    }
+
+    suspend fun saveProjectScript(
+        scriptId: String,
+        name: String,
+        code: String,
+        autoRunOnLoad: Boolean = false
+    ): CommandResult {
+        val payload = JSONObject().apply {
+            put("scriptId", scriptId)
+            put("name", name)
+            put("code", code)
+            put("autoRunOnLoad", autoRunOnLoad)
+        }
+        return commandBus.dispatch(CommandProtocol.SCRIPT_SAVE_PROJECT, payload)
+    }
+
+    // ==================== UNIFIED PHYSICS & 3D FLUID ENGINE ====================
+
+    suspend fun configurePhysicsWorld(payload: JSONObject): CommandResult =
+        commandBus.dispatch(CommandProtocol.PHYSICS_CONFIGURE_WORLD, payload)
+
+    suspend fun setRigidBody(objectId: String, payload: JSONObject): CommandResult {
+        val merged = JSONObject(payload.toString()).put("objectId", objectId)
+        return commandBus.dispatch(CommandProtocol.PHYSICS_SET_RIGID_BODY, merged)
+    }
+
+    suspend fun addPhysicsConstraint(payload: JSONObject): CommandResult =
+        commandBus.dispatch(CommandProtocol.PHYSICS_ADD_CONSTRAINT, payload)
+
+    suspend fun removePhysicsConstraint(constraintId: String): CommandResult =
+        commandBus.dispatch(CommandProtocol.PHYSICS_REMOVE_CONSTRAINT, JSONObject().put("constraintId", constraintId))
+
+    suspend fun applyPhysicsForce(payload: JSONObject): CommandResult =
+        commandBus.dispatch(CommandProtocol.PHYSICS_APPLY_FORCE, payload)
+
+    suspend fun setupCloth(objectId: String, payload: JSONObject): CommandResult {
+        val merged = JSONObject(payload.toString()).put("objectId", objectId)
+        return commandBus.dispatch(CommandProtocol.CLOTH_SETUP, merged)
+    }
+
+    suspend fun setupFluid(payload: JSONObject): CommandResult =
+        commandBus.dispatch(CommandProtocol.FLUID_SETUP, payload, timeoutMs = 18_000L)
+
+    suspend fun setFluidRole(objectId: String, role: String, payload: JSONObject = JSONObject()): CommandResult {
+        val merged = JSONObject(payload.toString())
+            .put("objectId", objectId)
+            .put("role", role)
+        return commandBus.dispatch(CommandProtocol.FLUID_SET_ROLE, merged)
+    }
+
+    suspend fun bakePhysicsAndFluid(payload: JSONObject = JSONObject()): CommandResult =
+        commandBus.dispatch(CommandProtocol.PHYSICS_BAKE_AND_FLUID, payload, timeoutMs = 35_000L)
+
+    suspend fun queryPhysics(queryType: String, payload: JSONObject = JSONObject()): CommandResult {
+        val merged = JSONObject(payload.toString()).put("queryType", queryType)
+        return commandBus.dispatch(CommandProtocol.PHYSICS_QUERY, merged)
     }
 
     // ==================== HISTORY (COMMAND BUS OWNED) ====================

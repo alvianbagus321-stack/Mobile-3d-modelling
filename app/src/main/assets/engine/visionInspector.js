@@ -110,6 +110,7 @@ export class ViewportVisionInspector {
     this.transformControls = deps.transformControls;
     this.animationEngine = deps.animationEngine || null;
     this.vfxEngine = deps.vfxEngine || null;
+    this.fluidEngine = deps.fluidEngine || null;
     this.getCameraContext = deps.getCameraContext;
     this.setCameraProjection = deps.setCameraProjection;
     this.updateOrthoFrustumForDistance = deps.updateOrthoFrustumForDistance;
@@ -765,6 +766,9 @@ export class ViewportVisionInspector {
         if (this.vfxEngine) {
           this.vfxEngine.evaluateAtFrame(targetF, this.animationEngine.fps);
         }
+        if (this.fluidEngine) {
+          this.fluidEngine.evaluateAtFrame(targetF);
+        }
       }
 
       const formatRaw = String(payload.format || 'jpeg').trim().toLowerCase();
@@ -866,6 +870,9 @@ export class ViewportVisionInspector {
         this.animationEngine.evaluateAtFrame(prevFrame);
         if (this.vfxEngine) {
           this.vfxEngine.evaluateAtFrame(prevFrame, this.animationEngine.fps);
+        }
+        if (this.fluidEngine) {
+          this.fluidEngine.evaluateAtFrame(prevFrame);
         }
         this.animationEngine.playing = prevPlaying;
       }
@@ -1095,6 +1102,9 @@ export class ViewportVisionInspector {
         if (this.vfxEngine) {
           this.vfxEngine.evaluateAtFrame(f, fps);
         }
+        if (this.fluidEngine) {
+          this.fluidEngine.evaluateAtFrame(f);
+        }
 
         const latestCam = this.getCameraContext().activeCamera;
         latestCam.updateMatrixWorld(true);
@@ -1161,6 +1171,9 @@ export class ViewportVisionInspector {
       this.animationEngine.evaluateAtFrame(prevFrame);
       if (this.vfxEngine) {
         this.vfxEngine.evaluateAtFrame(prevFrame, this.animationEngine.fps);
+      }
+      if (this.fluidEngine) {
+        this.fluidEngine.evaluateAtFrame(prevFrame);
       }
       this.animationEngine.playing = prevPlaying;
       this._restoreRenderAndCameraState(saved);

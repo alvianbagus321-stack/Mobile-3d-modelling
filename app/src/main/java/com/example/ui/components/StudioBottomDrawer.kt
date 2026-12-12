@@ -31,8 +31,11 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Tune
+import org.json.JSONObject
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.LightParams
 import com.example.data.MaterialPbr
+import com.example.data.ParticleEmitterConfig
 import com.example.data.PrimitiveType
 import com.example.data.SceneObject
 import com.example.data.SceneSnapshot
@@ -103,7 +107,10 @@ fun StudioBottomDrawer(
     onTransformEditSelection: (Vec3, Vec3, Vec3) -> Unit,
     onSelectByNormal: (Vec3, String) -> Unit,
     onUpdateMaterial: (String, MaterialPbr) -> Unit,
+    onApplyBuiltInMaterialPreset: (String) -> Unit = {},
     onApplyModMaterialPreset: (String, String) -> Unit,
+    onConfigureEnvironment: (String?, Float?) -> Unit = { _, _ -> },
+    onApplySolidifyModifier: (String, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     onUpdateLight: (String, LightParams) -> Unit,
     onUpdateStudioLight: (Boolean, Float) -> Unit,
     onSwitchToMaterialPreview: () -> Unit,
@@ -126,6 +133,25 @@ fun StudioBottomDrawer(
     onRemoveVfxLayer: (String) -> Unit,
     onSeekFrame: (Int) -> Unit,
     onUpdatePostProcessing: (Boolean?, Float?, Float?, Float?, Float?) -> Unit,
+    onAddParticleEmitter: (String) -> Unit,
+    onApplyParticlePreset: (String, String) -> Unit,
+    onUpdateParticleConfig: (String, ParticleEmitterConfig) -> Unit,
+    onTriggerParticleBurst: (String) -> Unit,
+    onResetParticleEmitter: (String) -> Unit,
+    isPhysicsBaking: Boolean = false,
+    onSetPhysicsGravityPreset: (String) -> Unit = {},
+    onSetPhysicsGroundPlane: (Boolean) -> Unit = {},
+    onQuickLiquidSetup: (String) -> Unit = {},
+    onUpdateRigidBody: (String, JSONObject) -> Unit = { _, _ -> },
+    onAddPhysicsConstraint: (String, String, String, Float) -> Unit = { _, _, _, _ -> },
+    onRemovePhysicsConstraint: (String) -> Unit = {},
+    onUpdateCloth: (String, JSONObject) -> Unit = { _, _ -> },
+    onSetFluidRole: (String, String, JSONObject) -> Unit = { _, _, _ -> },
+    onUpdateFluidDomain: (String, JSONObject) -> Unit = { _, _ -> },
+    onFreezeFluidToMesh: (String) -> Unit = {},
+    onFillObjectWithLiquid: (String) -> Unit = {},
+    onBakePhysicsAndFluid: () -> Unit = {},
+    onTriggerExplosion: () -> Unit = {},
     modifier: Modifier = Modifier,
     isLandscapeSidePane: Boolean = false
 ) {
@@ -161,7 +187,10 @@ fun StudioBottomDrawer(
             onTransformEditSelection = onTransformEditSelection,
             onSelectByNormal = onSelectByNormal,
             onUpdateMaterial = onUpdateMaterial,
+            onApplyBuiltInMaterialPreset = onApplyBuiltInMaterialPreset,
             onApplyModMaterialPreset = onApplyModMaterialPreset,
+            onConfigureEnvironment = onConfigureEnvironment,
+            onApplySolidifyModifier = onApplySolidifyModifier,
             onUpdateLight = onUpdateLight,
             onUpdateStudioLight = onUpdateStudioLight,
             onSwitchToMaterialPreview = onSwitchToMaterialPreview,
@@ -184,6 +213,25 @@ fun StudioBottomDrawer(
             onRemoveVfxLayer = onRemoveVfxLayer,
             onSeekFrame = onSeekFrame,
             onUpdatePostProcessing = onUpdatePostProcessing,
+            onAddParticleEmitter = onAddParticleEmitter,
+            onApplyParticlePreset = onApplyParticlePreset,
+            onUpdateParticleConfig = onUpdateParticleConfig,
+            onTriggerParticleBurst = onTriggerParticleBurst,
+            onResetParticleEmitter = onResetParticleEmitter,
+            isPhysicsBaking = isPhysicsBaking,
+            onSetPhysicsGravityPreset = onSetPhysicsGravityPreset,
+            onSetPhysicsGroundPlane = onSetPhysicsGroundPlane,
+            onQuickLiquidSetup = onQuickLiquidSetup,
+            onUpdateRigidBody = onUpdateRigidBody,
+            onAddPhysicsConstraint = onAddPhysicsConstraint,
+            onRemovePhysicsConstraint = onRemovePhysicsConstraint,
+            onUpdateCloth = onUpdateCloth,
+            onSetFluidRole = onSetFluidRole,
+            onUpdateFluidDomain = onUpdateFluidDomain,
+            onFreezeFluidToMesh = onFreezeFluidToMesh,
+            onFillObjectWithLiquid = onFillObjectWithLiquid,
+            onBakePhysicsAndFluid = onBakePhysicsAndFluid,
+            onTriggerExplosion = onTriggerExplosion,
             modifier = modifier
         )
         return
@@ -249,6 +297,22 @@ fun StudioBottomDrawer(
                         selected = isExpanded && activeTab == InspectorTab.MATERIAL,
                         testTag = "drawer_tab_material",
                         onClick = { onSelectTab(InspectorTab.MATERIAL) }
+                    )
+
+                    DrawerTabPill(
+                        icon = Icons.Filled.Grain,
+                        label = stringResource(R.string.tab_particle),
+                        selected = isExpanded && activeTab == InspectorTab.PARTICLE,
+                        testTag = "drawer_tab_particle",
+                        onClick = { onSelectTab(InspectorTab.PARTICLE) }
+                    )
+
+                    DrawerTabPill(
+                        icon = Icons.Filled.Science,
+                        label = stringResource(R.string.tab_physics),
+                        selected = isExpanded && activeTab == InspectorTab.PHYSICS,
+                        testTag = "drawer_tab_physics",
+                        onClick = { onSelectTab(InspectorTab.PHYSICS) }
                     )
 
                     DrawerTabPill(
@@ -321,7 +385,10 @@ fun StudioBottomDrawer(
                     onTransformEditSelection = onTransformEditSelection,
                     onSelectByNormal = onSelectByNormal,
                     onUpdateMaterial = onUpdateMaterial,
+                    onApplyBuiltInMaterialPreset = onApplyBuiltInMaterialPreset,
                     onApplyModMaterialPreset = onApplyModMaterialPreset,
+                    onConfigureEnvironment = onConfigureEnvironment,
+                    onApplySolidifyModifier = onApplySolidifyModifier,
                     onUpdateLight = onUpdateLight,
                     onUpdateStudioLight = onUpdateStudioLight,
                     onSwitchToMaterialPreview = onSwitchToMaterialPreview,
@@ -344,6 +411,25 @@ fun StudioBottomDrawer(
                     onRemoveVfxLayer = onRemoveVfxLayer,
                     onSeekFrame = onSeekFrame,
                     onUpdatePostProcessing = onUpdatePostProcessing,
+                    onAddParticleEmitter = onAddParticleEmitter,
+                    onApplyParticlePreset = onApplyParticlePreset,
+                    onUpdateParticleConfig = onUpdateParticleConfig,
+                    onTriggerParticleBurst = onTriggerParticleBurst,
+                    onResetParticleEmitter = onResetParticleEmitter,
+                    isPhysicsBaking = isPhysicsBaking,
+                    onSetPhysicsGravityPreset = onSetPhysicsGravityPreset,
+                    onSetPhysicsGroundPlane = onSetPhysicsGroundPlane,
+                    onQuickLiquidSetup = onQuickLiquidSetup,
+                    onUpdateRigidBody = onUpdateRigidBody,
+                    onAddPhysicsConstraint = onAddPhysicsConstraint,
+                    onRemovePhysicsConstraint = onRemovePhysicsConstraint,
+                    onUpdateCloth = onUpdateCloth,
+                    onSetFluidRole = onSetFluidRole,
+                    onUpdateFluidDomain = onUpdateFluidDomain,
+                    onFreezeFluidToMesh = onFreezeFluidToMesh,
+                    onFillObjectWithLiquid = onFillObjectWithLiquid,
+                    onBakePhysicsAndFluid = onBakePhysicsAndFluid,
+                    onTriggerExplosion = onTriggerExplosion,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(targetContentHeight)
@@ -383,7 +469,10 @@ private fun LandscapeSideInspector(
     onTransformEditSelection: (Vec3, Vec3, Vec3) -> Unit,
     onSelectByNormal: (Vec3, String) -> Unit,
     onUpdateMaterial: (String, MaterialPbr) -> Unit,
+    onApplyBuiltInMaterialPreset: (String) -> Unit,
     onApplyModMaterialPreset: (String, String) -> Unit,
+    onConfigureEnvironment: (String?, Float?) -> Unit,
+    onApplySolidifyModifier: (String, Float, Float, Boolean) -> Unit,
     onUpdateLight: (String, LightParams) -> Unit,
     onUpdateStudioLight: (Boolean, Float) -> Unit,
     onSwitchToMaterialPreview: () -> Unit,
@@ -406,6 +495,25 @@ private fun LandscapeSideInspector(
     onRemoveVfxLayer: (String) -> Unit,
     onSeekFrame: (Int) -> Unit,
     onUpdatePostProcessing: (Boolean?, Float?, Float?, Float?, Float?) -> Unit,
+    onAddParticleEmitter: (String) -> Unit,
+    onApplyParticlePreset: (String, String) -> Unit,
+    onUpdateParticleConfig: (String, ParticleEmitterConfig) -> Unit,
+    onTriggerParticleBurst: (String) -> Unit,
+    onResetParticleEmitter: (String) -> Unit,
+    isPhysicsBaking: Boolean,
+    onSetPhysicsGravityPreset: (String) -> Unit,
+    onSetPhysicsGroundPlane: (Boolean) -> Unit,
+    onQuickLiquidSetup: (String) -> Unit,
+    onUpdateRigidBody: (String, JSONObject) -> Unit,
+    onAddPhysicsConstraint: (String, String, String, Float) -> Unit,
+    onRemovePhysicsConstraint: (String) -> Unit,
+    onUpdateCloth: (String, JSONObject) -> Unit,
+    onSetFluidRole: (String, String, JSONObject) -> Unit,
+    onUpdateFluidDomain: (String, JSONObject) -> Unit,
+    onFreezeFluidToMesh: (String) -> Unit,
+    onFillObjectWithLiquid: (String) -> Unit,
+    onBakePhysicsAndFluid: () -> Unit,
+    onTriggerExplosion: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (!isExpanded) {
@@ -446,6 +554,20 @@ private fun LandscapeSideInspector(
                     selected = false,
                     testTag = "drawer_tab_material",
                     onClick = { onSelectTab(InspectorTab.MATERIAL) }
+                )
+                SideRailTabButton(
+                    icon = Icons.Filled.Grain,
+                    label = "Part",
+                    selected = false,
+                    testTag = "drawer_tab_particle",
+                    onClick = { onSelectTab(InspectorTab.PARTICLE) }
+                )
+                SideRailTabButton(
+                    icon = Icons.Filled.Science,
+                    label = "Phys",
+                    selected = false,
+                    testTag = "drawer_tab_physics",
+                    onClick = { onSelectTab(InspectorTab.PHYSICS) }
                 )
                 SideRailTabButton(
                     icon = Icons.Filled.AutoAwesome,
@@ -525,6 +647,20 @@ private fun LandscapeSideInspector(
                         onClick = { onSelectTab(InspectorTab.MATERIAL) }
                     )
                     DrawerTabPill(
+                        icon = Icons.Filled.Grain,
+                        label = stringResource(R.string.tab_particle),
+                        selected = activeTab == InspectorTab.PARTICLE,
+                        testTag = "drawer_tab_particle",
+                        onClick = { onSelectTab(InspectorTab.PARTICLE) }
+                    )
+                    DrawerTabPill(
+                        icon = Icons.Filled.Science,
+                        label = stringResource(R.string.tab_physics),
+                        selected = activeTab == InspectorTab.PHYSICS,
+                        testTag = "drawer_tab_physics",
+                        onClick = { onSelectTab(InspectorTab.PHYSICS) }
+                    )
+                    DrawerTabPill(
                         icon = Icons.Filled.AutoAwesome,
                         label = stringResource(R.string.tab_vfx_anim),
                         selected = activeTab == InspectorTab.VFX_ANIM,
@@ -592,7 +728,10 @@ private fun LandscapeSideInspector(
                 onTransformEditSelection = onTransformEditSelection,
                 onSelectByNormal = onSelectByNormal,
                 onUpdateMaterial = onUpdateMaterial,
+                onApplyBuiltInMaterialPreset = onApplyBuiltInMaterialPreset,
                 onApplyModMaterialPreset = onApplyModMaterialPreset,
+                onConfigureEnvironment = onConfigureEnvironment,
+                onApplySolidifyModifier = onApplySolidifyModifier,
                 onUpdateLight = onUpdateLight,
                 onUpdateStudioLight = onUpdateStudioLight,
                 onSwitchToMaterialPreview = onSwitchToMaterialPreview,
@@ -615,6 +754,25 @@ private fun LandscapeSideInspector(
                 onRemoveVfxLayer = onRemoveVfxLayer,
                 onSeekFrame = onSeekFrame,
                 onUpdatePostProcessing = onUpdatePostProcessing,
+                onAddParticleEmitter = onAddParticleEmitter,
+                onApplyParticlePreset = onApplyParticlePreset,
+                onUpdateParticleConfig = onUpdateParticleConfig,
+                onTriggerParticleBurst = onTriggerParticleBurst,
+                onResetParticleEmitter = onResetParticleEmitter,
+                isPhysicsBaking = isPhysicsBaking,
+                onSetPhysicsGravityPreset = onSetPhysicsGravityPreset,
+                onSetPhysicsGroundPlane = onSetPhysicsGroundPlane,
+                onQuickLiquidSetup = onQuickLiquidSetup,
+                onUpdateRigidBody = onUpdateRigidBody,
+                onAddPhysicsConstraint = onAddPhysicsConstraint,
+                onRemovePhysicsConstraint = onRemovePhysicsConstraint,
+                onUpdateCloth = onUpdateCloth,
+                onSetFluidRole = onSetFluidRole,
+                onUpdateFluidDomain = onUpdateFluidDomain,
+                onFreezeFluidToMesh = onFreezeFluidToMesh,
+                onFillObjectWithLiquid = onFillObjectWithLiquid,
+                onBakePhysicsAndFluid = onBakePhysicsAndFluid,
+                onTriggerExplosion = onTriggerExplosion,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -649,7 +807,10 @@ private fun InspectorTabBody(
     onTransformEditSelection: (Vec3, Vec3, Vec3) -> Unit,
     onSelectByNormal: (Vec3, String) -> Unit,
     onUpdateMaterial: (String, MaterialPbr) -> Unit,
+    onApplyBuiltInMaterialPreset: (String) -> Unit,
     onApplyModMaterialPreset: (String, String) -> Unit,
+    onConfigureEnvironment: (String?, Float?) -> Unit,
+    onApplySolidifyModifier: (String, Float, Float, Boolean) -> Unit,
     onUpdateLight: (String, LightParams) -> Unit,
     onUpdateStudioLight: (Boolean, Float) -> Unit,
     onSwitchToMaterialPreview: () -> Unit,
@@ -672,6 +833,25 @@ private fun InspectorTabBody(
     onRemoveVfxLayer: (String) -> Unit,
     onSeekFrame: (Int) -> Unit,
     onUpdatePostProcessing: (Boolean?, Float?, Float?, Float?, Float?) -> Unit,
+    onAddParticleEmitter: (String) -> Unit,
+    onApplyParticlePreset: (String, String) -> Unit,
+    onUpdateParticleConfig: (String, ParticleEmitterConfig) -> Unit,
+    onTriggerParticleBurst: (String) -> Unit,
+    onResetParticleEmitter: (String) -> Unit,
+    isPhysicsBaking: Boolean,
+    onSetPhysicsGravityPreset: (String) -> Unit,
+    onSetPhysicsGroundPlane: (Boolean) -> Unit,
+    onQuickLiquidSetup: (String) -> Unit,
+    onUpdateRigidBody: (String, JSONObject) -> Unit,
+    onAddPhysicsConstraint: (String, String, String, Float) -> Unit,
+    onRemovePhysicsConstraint: (String) -> Unit,
+    onUpdateCloth: (String, JSONObject) -> Unit,
+    onSetFluidRole: (String, String, JSONObject) -> Unit,
+    onUpdateFluidDomain: (String, JSONObject) -> Unit,
+    onFreezeFluidToMesh: (String) -> Unit,
+    onFillObjectWithLiquid: (String) -> Unit,
+    onBakePhysicsAndFluid: () -> Unit,
+    onTriggerExplosion: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Crossfade(
@@ -722,13 +902,61 @@ private fun InspectorTabBody(
                 modifier = Modifier.fillMaxSize()
             )
 
-            InspectorTab.MATERIAL -> MaterialPanel(
+            InspectorTab.MATERIAL -> {
+                val selectedMeshCount = scene.selectedIds.count { id ->
+                    scene.objects.firstOrNull { it.id == id }?.primitiveType?.isMesh == true
+                }.coerceAtLeast(if (scene.activeObject?.primitiveType?.isMesh == true) 1 else 0)
+                MaterialPanel(
+                    activeObject = scene.activeObject,
+                    selectedMeshCount = selectedMeshCount,
+                    shadingMode = scene.shadingMode,
+                    environment = scene.environment,
+                    modMaterialPresets = modMaterialPresets,
+                    onUpdateMaterial = onUpdateMaterial,
+                    onApplyBuiltInMaterialPreset = onApplyBuiltInMaterialPreset,
+                    onApplyModMaterialPreset = onApplyModMaterialPreset,
+                    onConfigureEnvironment = onConfigureEnvironment,
+                    onApplySolidifyModifier = onApplySolidifyModifier,
+                    onSwitchToMaterialPreview = onSwitchToMaterialPreview,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            InspectorTab.PARTICLE -> {
+                val parentObjName = scene.objects.firstOrNull {
+                    it.id == scene.activeObject?.parentId
+                }?.name
+                ParticleInspectorPanel(
+                    activeObject = scene.activeObject,
+                    parentName = parentObjName,
+                    onAddPresetEmitter = onAddParticleEmitter,
+                    onApplyPreset = onApplyParticlePreset,
+                    onUpdateConfig = onUpdateParticleConfig,
+                    onTriggerBurst = onTriggerParticleBurst,
+                    onResetEmitter = onResetParticleEmitter,
+                    onRequestAttachToObject = onRequestParent,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            InspectorTab.PHYSICS -> PhysicsInspectorPanel(
                 activeObject = scene.activeObject,
-                shadingMode = scene.shadingMode,
-                modMaterialPresets = modMaterialPresets,
-                onUpdateMaterial = onUpdateMaterial,
-                onApplyModMaterialPreset = onApplyModMaterialPreset,
-                onSwitchToMaterialPreview = onSwitchToMaterialPreview,
+                allObjects = scene.objects,
+                physicsWorld = scene.physics,
+                isBaking = isPhysicsBaking,
+                onSetGravityPreset = onSetPhysicsGravityPreset,
+                onSetGroundPlane = onSetPhysicsGroundPlane,
+                onQuickLiquidSetup = onQuickLiquidSetup,
+                onUpdateRigidBody = onUpdateRigidBody,
+                onAddConstraint = onAddPhysicsConstraint,
+                onRemoveConstraint = onRemovePhysicsConstraint,
+                onUpdateCloth = onUpdateCloth,
+                onSetFluidRole = onSetFluidRole,
+                onUpdateFluidDomain = onUpdateFluidDomain,
+                onFreezeFluidToMesh = onFreezeFluidToMesh,
+                onFillObjectWithLiquid = onFillObjectWithLiquid,
+                onBakeToTimeline = onBakePhysicsAndFluid,
+                onTriggerExplosion = onTriggerExplosion,
                 modifier = Modifier.fillMaxSize()
             )
 

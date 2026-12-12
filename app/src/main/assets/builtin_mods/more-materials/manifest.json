@@ -1,32 +1,32 @@
 {
   "id": "more-materials",
   "name": "More Materials Library",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "MeshForge Studio",
-  "description": "Adds 8 procedural PBR and animated GLSL shader material presets (Clear Glass, Animated Lava, Toon Cel, Sci-Fi Hologram, Ocean Water, Brushed Metal, Procedural Wood, Procedural Marble) to Material Editor and MCP.",
+  "description": "Quick shader shortcuts and Ocean Water GLSL shader synchronized with the unified 34-preset Material Library.",
   "entry": "main.js",
   "permissions": ["materials", "simulation", "ui", "mcp"],
   "uiPanel": [
     {
       "id": "sec_presets",
       "type": "section",
-      "label": "Apply Shader / Procedural Material"
+      "label": "Quick Shader & Water Presets"
     },
     {
       "id": "selected_preset",
       "type": "dropdown",
       "label": "Material Preset",
       "action": "select_preset",
-      "default": "animated_lava",
+      "default": "ocean_water",
       "options": [
-        { "value": "clear_glass", "label": "Clear Glass" },
-        { "value": "animated_lava", "label": "Animated Lava (GLSL)" },
-        { "value": "toon_cel", "label": "Toon / Cel-Shading" },
-        { "value": "scifi_hologram", "label": "Sci-Fi Hologram (GLSL)" },
         { "value": "ocean_water", "label": "Ocean Water (GLSL)" },
-        { "value": "brushed_metal", "label": "Brushed Metal" },
-        { "value": "procedural_wood", "label": "Procedural Wood" },
-        { "value": "procedural_marble", "label": "Procedural Marble" }
+        { "value": "clear_glass", "label": "Clear Glass (Refractive)" },
+        { "value": "crystal_diamond", "label": "Crystal Diamond (IOR 2.42)" },
+        { "value": "animated_lava", "label": "Animated Lava (GLSL)" },
+        { "value": "anime_toon", "label": "Anime Toon / Cel" },
+        { "value": "scifi_hologram", "label": "Sci-Fi Hologram (GLSL)" },
+        { "value": "cyber_grid", "label": "Cyber Grid (GLSL)" },
+        { "value": "brushed_steel", "label": "Brushed Steel" }
       ]
     },
     {
@@ -39,6 +39,12 @@
       "id": "sec_quick",
       "type": "section",
       "label": "One-Tap Shaders"
+    },
+    {
+      "id": "quick_water",
+      "type": "button",
+      "label": "Ocean Water",
+      "action": "apply_ocean_water"
     },
     {
       "id": "quick_lava",
@@ -61,14 +67,14 @@
     {
       "id": "quick_toon",
       "type": "button",
-      "label": "Toon / Cel-Shading",
+      "label": "Anime Toon",
       "action": "apply_toon_cel"
     }
   ],
   "mcpTools": [
     {
       "name": "mod_materials_apply_preset",
-      "description": "Applies one of the 8 advanced PBR or animated GLSL shader presets from More Materials Library to a mesh object: 'Clear Glass', 'Animated Lava', 'Toon / Cel-Shading', 'Sci-Fi Hologram', 'Ocean Water', 'Brushed Metal', 'Procedural Wood', or 'Procedural Marble'.",
+      "description": "Applies Ocean Water or any of the 34 unified Material Library presets (with backwards-compatible aliases like 'Clear Glass', 'Animated Lava', 'Toon / Cel-Shading', 'Sci-Fi Hologram', 'Brushed Metal', 'Procedural Wood', 'Procedural Marble').",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -78,7 +84,7 @@
           },
           "preset": {
             "type": "string",
-            "description": "Preset ID or display name (e.g. 'Animated Lava', 'Clear Glass', 'Sci-Fi Hologram', 'Toon / Cel-Shading', 'Ocean Water', 'Brushed Metal', 'Procedural Wood', 'Procedural Marble')."
+            "description": "Preset ID or alias (e.g. 'ocean_water', 'clear_glass', 'animated_lava', 'scifi_hologram', 'anime_toon', 'polished_gold')."
           },
           "tint_hex": {
             "type": "string",

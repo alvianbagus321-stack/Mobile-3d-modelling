@@ -6,6 +6,15 @@ import {
 } from './primitives.js';
 import { EditableMesh } from './editableMesh.js';
 import { disposeMaterialDeep } from './mod_runtime.js';
+import { normalizeParticleConfig } from './particle_system.js';
+import {
+  ENVIRONMENT_PRESETS,
+  createProceduralEnvironment,
+  createMaterialFromParams,
+  resolveMaterialPreset,
+  listMaterialPresets,
+  pruneUnusedMaterialTextures
+} from './material_library.js';
 
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
@@ -27,18 +36,79 @@ function sanitizeHex(hex, fallback) {
   return /^#[0-9A-Fa-f]{6}$/.test(normalized) ? normalized.toUpperCase() : fallback;
 }
 
+function normalizeUvRepeat(raw) {
+  if (Array.isArray(raw) && raw.length >= 2) {
+    return [
+      clamp(raw[0], 0.1, 32.0, 1.0),
+      clamp(raw[1], 0.1, 32.0, 1.0)
+    ];
+  }
+  if (raw && typeof raw === 'object') {
+    return [
+      clamp(raw.u ?? raw.x, 0.1, 32.0, 1.0),
+      clamp(raw.v ?? raw.y, 0.1, 32.0, 1.0)
+    ];
+  }
+  return [1.0, 1.0];
+}
+
 export function normalizeMaterialParams(raw = {}, fallbackColor = '#8FA3B8') {
-  const baseColor = sanitizeHex(raw.baseColor || raw.color, sanitizeHex(fallbackColor, '#8FA3B8'));
+  const presetObj = resolveMaterialPreset(raw.presetId ?? raw.preset);
+  const presetId = presetObj ? presetObj.id : null;
+  const baseColor = sanitizeHex(
+    raw.baseColor || raw.colorTint || raw.color_tint || raw.color,
+    sanitizeHex(fallbackColor, '#8FA3B8')
+  );
   const opacity = clamp(raw.opacity, 0.05, 1.0, 1.0);
   const transparent = raw.transparent !== undefined ? Boolean(raw.transparent) : opacity < 0.99;
+  const metallicVal = raw.metallic !== undefined ? raw.metallic : raw.metalness;
+  const uvRepeat = raw.uvRepeat !== undefined
+    ? normalizeUvRepeat(raw.uvRepeat)
+    : (raw.uv_repeat !== undefined
+      ? normalizeUvRepeat(raw.uv_repeat)
+      : [
+          clamp(raw.uvRepeatU, 0.1, 32.0, 1.0),
+          clamp(raw.uvRepeatV, 0.1, 32.0, 1.0)
+        ]);
+
   return {
+    presetId,
     baseColor,
     roughness: clamp(raw.roughness, 0.0, 1.0, 0.38),
-    metallic: clamp(raw.metallic, 0.0, 1.0, 0.15),
-    emissiveColor: sanitizeHex(raw.emissiveColor, '#000000'),
-    emissiveIntensity: clamp(raw.emissiveIntensity, 0.0, 5.0, 0.0),
+    metallic: clamp(metallicVal, 0.0, 1.0, 0.12),
+    emissiveColor: sanitizeHex(raw.emissiveColor ?? raw.emissive_color, '#000000'),
+    emissiveIntensity: clamp(raw.emissiveIntensity ?? raw.emissive_intensity, 0.0, 10.0, 0.0),
     opacity,
-    transparent
+    transparent,
+    transmission: clamp(raw.transmission, 0.0, 1.0, 0.0),
+    ior: clamp(raw.ior, 1.0, 2.5, 1.5),
+    thickness: clamp(raw.thickness, 0.0, 5.0, 0.0),
+    attenuationColor: sanitizeHex(raw.attenuationColor ?? raw.attenuation_color, '#FFFFFF'),
+    attenuationDistance: clamp(raw.attenuationDistance ?? raw.attenuation_distance, 0.05, 100.0, 5.0),
+    clearcoat: clamp(raw.clearcoat, 0.0, 1.0, 0.0),
+    clearcoatRoughness: clamp(raw.clearcoatRoughness ?? raw.clearcoat_roughness, 0.0, 1.0, 0.1),
+    sheen: clamp(raw.sheen, 0.0, 1.0, 0.0),
+    sheenRoughness: clamp(raw.sheenRoughness ?? raw.sheen_roughness, 0.0, 1.0, 0.5),
+    sheenColor: sanitizeHex(raw.sheenColor ?? raw.sheen_color, '#FFFFFF'),
+    iridescence: clamp(raw.iridescence, 0.0, 1.0, 0.0),
+    iridescenceIOR: clamp(raw.iridescenceIOR ?? raw.iridescence_ior, 1.0, 2.5, 1.3),
+    envMapIntensity: clamp(raw.envMapIntensity ?? raw.env_map_intensity, 0.0, 3.0, 1.15),
+    doubleSided: Boolean(raw.doubleSided ?? raw.double_sided ?? false),
+    uvRepeat,
+    uvOffset: Array.isArray(raw.uvOffset) && raw.uvOffset.length >= 2
+      ? [Number(raw.uvOffset[0]) || 0, Number(raw.uvOffset[1]) || 0]
+      : [0, 0],
+    uvRotation: Number.isFinite(Number(raw.uvRotation)) ? Number(raw.uvRotation) : 0,
+    bumpScale: clamp(raw.bumpScale ?? raw.bump_scale, 0.0, 0.5, 0.035),
+    alphaTest: clamp(raw.alphaTest, 0.0, 1.0, 0.0),
+    unlit: Boolean(raw.unlit),
+    vertexColors: Boolean(raw.vertexColors),
+    mapDataUri: typeof raw.mapDataUri === 'string' ? raw.mapDataUri : null,
+    normalMapDataUri: typeof raw.normalMapDataUri === 'string' ? raw.normalMapDataUri : null,
+    roughnessMapDataUri: typeof raw.roughnessMapDataUri === 'string' ? raw.roughnessMapDataUri : null,
+    metalnessMapDataUri: typeof raw.metalnessMapDataUri === 'string' ? raw.metalnessMapDataUri : null,
+    emissiveMapDataUri: typeof raw.emissiveMapDataUri === 'string' ? raw.emissiveMapDataUri : null,
+    aoMapDataUri: typeof raw.aoMapDataUri === 'string' ? raw.aoMapDataUri : null
   };
 }
 
@@ -46,61 +116,11 @@ export function normalizeLightParams(type, raw = {}) {
   const isDir = type === 'directional_light';
   return {
     color: sanitizeHex(raw.color, isDir ? '#FFF4DC' : '#FFD38A'),
-    intensity: clamp(raw.intensity, 0.0, 12.0, isDir ? 2.2 : 3.2),
+    intensity: clamp(raw.intensity, 0.0, 120.0, isDir ? 4.5 : 24.0),
     castShadow: raw.castShadow !== undefined ? Boolean(raw.castShadow) : true,
-    distance: clamp(raw.distance, 0.0, 100.0, isDir ? 0.0 : 25.0),
-    decay: clamp(raw.decay, 0.0, 4.0, 1.4)
+    distance: clamp(raw.distance, 0.0, 120.0, isDir ? 0.0 : 36.0),
+    decay: clamp(raw.decay, 0.0, 3.0, 1.0)
   };
-}
-
-function createProceduralStudioEnv(renderer) {
-  if (!renderer) return null;
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-
-  const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color('#232833');
-
-  const topLight = new THREE.Mesh(
-    new THREE.PlaneGeometry(16, 16),
-    new THREE.MeshBasicMaterial({ color: '#FFF7EA', side: THREE.DoubleSide })
-  );
-  topLight.position.set(0, 7, 0);
-  topLight.rotation.x = Math.PI / 2;
-  envScene.add(topLight);
-
-  const keyPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(9, 6),
-    new THREE.MeshBasicMaterial({ color: '#FFDAB5', side: THREE.DoubleSide })
-  );
-  keyPanel.position.set(7, 3.2, 5);
-  keyPanel.lookAt(0, 0, 0);
-  envScene.add(keyPanel);
-
-  const rimPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(10, 6),
-    new THREE.MeshBasicMaterial({ color: '#78B9FF', side: THREE.DoubleSide })
-  );
-  rimPanel.position.set(-7, 2.8, -5);
-  rimPanel.lookAt(0, 0, 0);
-  envScene.add(rimPanel);
-
-  const floorPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(22, 22),
-    new THREE.MeshBasicMaterial({ color: '#181B22', side: THREE.DoubleSide })
-  );
-  floorPanel.position.set(0, -5, 0);
-  floorPanel.rotation.x = -Math.PI / 2;
-  envScene.add(floorPanel);
-
-  const envRT = pmrem.fromScene(envScene, 0.04);
-  envRT.texture.userData = { __sharedEnv: true };
-  envScene.traverse((child) => {
-    if (child.geometry) child.geometry.dispose();
-    if (child.material) child.material.dispose();
-  });
-  pmrem.dispose();
-  return envRT.texture;
 }
 
 function createWorldGridAndAxes() {
@@ -110,16 +130,16 @@ function createWorldGridAndAxes() {
   const gridGroup = new THREE.Group();
   gridGroup.name = '__viewport_grid__';
 
-  const minorGrid = new THREE.GridHelper(40, 80, '#2B313D', '#20242D');
+  const minorGrid = new THREE.GridHelper(40, 80, '#1C212B', '#141821');
   minorGrid.position.y = -0.002;
   minorGrid.material.transparent = true;
-  minorGrid.material.opacity = 0.6;
+  minorGrid.material.opacity = 0.55;
   minorGrid.castShadow = false;
   minorGrid.receiveShadow = false;
   minorGrid.raycast = () => {};
   gridGroup.add(minorGrid);
 
-  const majorGrid = new THREE.GridHelper(40, 40, '#3C4454', '#2B313E');
+  const majorGrid = new THREE.GridHelper(40, 40, '#262D3B', '#1C212B');
   majorGrid.position.y = -0.001;
   majorGrid.material.transparent = true;
   majorGrid.material.opacity = 0.85;
@@ -173,7 +193,23 @@ function createWorldGridAndAxes() {
   axesGroup.add(yLine);
 
   root.add(axesGroup);
-  root.userData = { gridGroup, axesGroup };
+
+  // Invisible ground shadow catcher so Sun Light and Point Light cast crisp shadows onto the floor immediately
+  const shadowCatcherGeom = new THREE.PlaneGeometry(40, 40);
+  const shadowCatcherMat = new THREE.ShadowMaterial({
+    color: '#000000',
+    opacity: 0.42,
+    depthWrite: false
+  });
+  const shadowCatcher = new THREE.Mesh(shadowCatcherGeom, shadowCatcherMat);
+  shadowCatcher.rotation.x = -Math.PI / 2;
+  shadowCatcher.position.y = -0.0006;
+  shadowCatcher.receiveShadow = true;
+  shadowCatcher.castShadow = false;
+  shadowCatcher.raycast = () => {};
+  root.add(shadowCatcher);
+
+  root.userData = { gridGroup, axesGroup, shadowCatcher };
 
   return root;
 }
@@ -271,6 +307,174 @@ function createLightViewportVisual(type, colorHex, objectId) {
   return holder;
 }
 
+function createParticleEmitterVisual(colorHex, objectId) {
+  const holder = new THREE.Group();
+  holder.userData.__isHelper = true;
+
+  const primaryColor = new THREE.Color(colorHex || '#38BDF8');
+
+  const coreGeom = new THREE.OctahedronGeometry(0.16, 0);
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: primaryColor,
+    transparent: true,
+    opacity: 0.85
+  });
+  const coreMesh = new THREE.Mesh(coreGeom, coreMat);
+  coreMesh.userData.objectId = objectId;
+  coreMesh.userData.__isParticlePickable = true;
+  holder.add(coreMesh);
+
+  const ringGeom = new THREE.RingGeometry(0.24, 0.28, 24);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: primaryColor,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.72
+  });
+  const ringMesh = new THREE.Mesh(ringGeom, ringMat);
+  ringMesh.rotation.x = Math.PI / 2;
+  ringMesh.raycast = () => {};
+  holder.add(ringMesh);
+
+  const dirPts = [
+    new THREE.Vector3(0, 0.18, 0), new THREE.Vector3(0, 0.65, 0),
+    new THREE.Vector3(-0.09, 0.52, 0), new THREE.Vector3(0, 0.65, 0),
+    new THREE.Vector3(0.09, 0.52, 0), new THREE.Vector3(0, 0.65, 0)
+  ];
+  const dirGeom = new THREE.BufferGeometry().setFromPoints(dirPts);
+  const dirMat = new THREE.LineBasicMaterial({
+    color: primaryColor,
+    transparent: true,
+    opacity: 0.85
+  });
+  const dirLines = new THREE.LineSegments(dirGeom, dirMat);
+  dirLines.raycast = () => {};
+  holder.add(dirLines);
+
+  holder.userData.coreMesh = coreMesh;
+  holder.userData.ringMesh = ringMesh;
+  holder.userData.dirLines = dirLines;
+  return holder;
+}
+
+function createPhysicsFluidVisual(type, objectId) {
+  const holder = new THREE.Group();
+  holder.userData.__isHelper = true;
+
+  if (type === 'fluid_domain') {
+    const boxGeom = new THREE.BoxGeometry(1, 1, 1);
+    const edges = new THREE.EdgesGeometry(boxGeom);
+    const wireMat = new THREE.LineBasicMaterial({
+      color: '#38BDF8',
+      transparent: true,
+      opacity: 0.78
+    });
+    const wire = new THREE.LineSegments(edges, wireMat);
+    wire.raycast = () => {};
+    holder.add(wire);
+
+    // Subtle translucent pickable wireframe shell (very low opacity so liquid inside is crystal clear)
+    const pickMat = new THREE.MeshBasicMaterial({
+      color: '#38BDF8',
+      transparent: true,
+      opacity: 0.04,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    const pickMesh = new THREE.Mesh(boxGeom, pickMat);
+    pickMesh.userData.objectId = objectId;
+    pickMesh.userData.__isPhysicsPickable = true;
+    holder.add(pickMesh);
+
+    holder.userData.wire = wire;
+    holder.userData.pickMesh = pickMesh;
+    return holder;
+  }
+
+  if (type === 'fluid_inflow') {
+    const coreGeom = new THREE.SphereGeometry(0.42, 14, 10);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: '#06B6D4',
+      transparent: true,
+      opacity: 0.75
+    });
+    const coreMesh = new THREE.Mesh(coreGeom, coreMat);
+    coreMesh.userData.objectId = objectId;
+    coreMesh.userData.__isPhysicsPickable = true;
+    holder.add(coreMesh);
+
+    const arrowPts = [
+      new THREE.Vector3(0, -0.42, 0), new THREE.Vector3(0, -1.35, 0),
+      new THREE.Vector3(-0.22, -1.05, 0), new THREE.Vector3(0, -1.35, 0),
+      new THREE.Vector3(0.22, -1.05, 0), new THREE.Vector3(0, -1.35, 0)
+    ];
+    const arrowGeom = new THREE.BufferGeometry().setFromPoints(arrowPts);
+    const arrowMat = new THREE.LineBasicMaterial({ color: '#38BDF8', transparent: true, opacity: 0.92 });
+    const arrow = new THREE.LineSegments(arrowGeom, arrowMat);
+    arrow.raycast = () => {};
+    holder.add(arrow);
+
+    holder.userData.pickMesh = coreMesh;
+    holder.userData.wire = arrow;
+    return holder;
+  }
+
+  if (type === 'fluid_outflow') {
+    const ringGeom = new THREE.TorusGeometry(0.45, 0.08, 10, 20);
+    ringGeom.rotateX(Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: '#F43F5E',
+      transparent: true,
+      opacity: 0.82
+    });
+    const ringMesh = new THREE.Mesh(ringGeom, ringMat);
+    ringMesh.userData.objectId = objectId;
+    ringMesh.userData.__isPhysicsPickable = true;
+    holder.add(ringMesh);
+    holder.userData.pickMesh = ringMesh;
+    return holder;
+  }
+
+  // force_field (wind / vortex / attractor)
+  const coreGeom = new THREE.OctahedronGeometry(0.24, 0);
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: '#A855F7',
+    transparent: true,
+    opacity: 0.85
+  });
+  const coreMesh = new THREE.Mesh(coreGeom, coreMat);
+  coreMesh.userData.objectId = objectId;
+  coreMesh.userData.__isPhysicsPickable = true;
+  holder.add(coreMesh);
+
+  const ringGeom = new THREE.RingGeometry(0.36, 0.42, 24);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: '#C084FC',
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.72
+  });
+  const ringMesh = new THREE.Mesh(ringGeom, ringMat);
+  ringMesh.rotation.x = Math.PI / 2;
+  ringMesh.raycast = () => {};
+  holder.add(ringMesh);
+
+  const dirPts = [
+    new THREE.Vector3(0.24, 0, 0), new THREE.Vector3(0.95, 0, 0),
+    new THREE.Vector3(0.75, 0.14, 0), new THREE.Vector3(0.95, 0, 0),
+    new THREE.Vector3(0.75, -0.14, 0), new THREE.Vector3(0.95, 0, 0)
+  ];
+  const dirGeom = new THREE.BufferGeometry().setFromPoints(dirPts);
+  const dirMat = new THREE.LineBasicMaterial({ color: '#E879F9', transparent: true, opacity: 0.9 });
+  const dir = new THREE.LineSegments(dirGeom, dirMat);
+  dir.raycast = () => {};
+  holder.add(dir);
+
+  holder.userData.pickMesh = coreMesh;
+  holder.userData.wire = dir;
+  return holder;
+}
+
 export class SceneManager {
   constructor(scene, renderer, onGizmoUpdate) {
     this.scene = scene;
@@ -286,7 +490,7 @@ export class SceneManager {
     this.selectedIds = [];
     this.activeObjectId = null;
 
-    this.shadingMode = 'solid';
+    this.shadingMode = 'material';
     this.transformTool = 'select';
     this.axisConstraint = 'all';
     this.snapEnabled = false;
@@ -298,21 +502,59 @@ export class SceneManager {
     this.studioLightEnabled = true;
     this.studioLightIntensity = 1.0;
     this.studioLights = {};
+
+    this.environmentPreset = 'studio_softbox';
+    this.environmentIntensity = 1.0;
+    this.studioEnvRenderTarget = null;
+    this.studioEnvTexture = null;
+    this.animatedPresetMaterials = new Map();
+
     this.animationEngine = null;
     this.vfxEngine = null;
+    this.particleManager = null;
+    this.physicsEngine = null;
+    this.fluidEngine = null;
 
-    this.studioEnvTexture = createProceduralStudioEnv(renderer);
     this.setupLightingAndAids();
+    this.configureEnvironment({ preset: 'studio_softbox', envIntensity: 1.0 });
   }
 
-  attachEngines(animationEngine, vfxEngine) {
+  attachEngines(animationEngine, vfxEngine, particleManager = null, physicsEngine = null, fluidEngine = null) {
     this.animationEngine = animationEngine;
     this.vfxEngine = vfxEngine;
+    if (particleManager) {
+      this.particleManager = particleManager;
+    }
+    if (physicsEngine) {
+      this.physicsEngine = physicsEngine;
+    }
+    if (fluidEngine) {
+      this.fluidEngine = fluidEngine;
+    }
+  }
+
+  syncMetaFromObject(record) {
+    if (!record || !record.object3d || !record.meta) return;
+    record.meta.position = {
+      x: round3(record.object3d.position.x),
+      y: round3(record.object3d.position.y),
+      z: round3(record.object3d.position.z)
+    };
+    record.meta.rotationDeg = {
+      x: round3(record.object3d.rotation.x * RAD_TO_DEG),
+      y: round3(record.object3d.rotation.y * RAD_TO_DEG),
+      z: round3(record.object3d.rotation.z * RAD_TO_DEG)
+    };
+    record.meta.scale = {
+      x: round3(record.object3d.scale.x),
+      y: round3(record.object3d.scale.y),
+      z: round3(record.object3d.scale.z)
+    };
   }
 
   setupLightingAndAids() {
-    this.scene.background = new THREE.Color('#181B21');
-    this.scene.fog = new THREE.Fog('#181B21', 28, 72);
+    this.scene.background = new THREE.Color('#0B0D11');
+    this.scene.fog = new THREE.Fog('#0B0D11', 28, 72);
 
     this.studioLightsGroup = new THREE.Group();
     this.studioLightsGroup.name = '__studio_light_preset__';
@@ -380,7 +622,82 @@ export class SceneManager {
   }
 
   applySceneEnvironment() {
-    this.scene.environment = this.shadingMode === 'material' ? this.studioEnvTexture : null;
+    if (this.shadingMode === 'wireframe') {
+      this.scene.environment = null;
+    } else {
+      this.scene.environment = this.studioEnvTexture;
+      if ('environmentIntensity' in this.scene) {
+        this.scene.environmentIntensity = this.environmentIntensity;
+      }
+    }
+  }
+
+  configureEnvironment(options = {}) {
+    const requestedPreset = options.preset ? String(options.preset).trim().toLowerCase() : null;
+    const nextPreset = requestedPreset && ENVIRONMENT_PRESETS[requestedPreset]
+      ? requestedPreset
+      : this.environmentPreset;
+
+    const envIntensityRaw = options.envIntensity ?? options.env_intensity ?? options.intensity;
+    if (envIntensityRaw !== undefined) {
+      this.environmentIntensity = clamp(envIntensityRaw, 0.0, 3.0, this.environmentIntensity);
+    }
+
+    if (options.studioLightEnabled !== undefined || options.studio_light_enabled !== undefined ||
+        options.studioLightIntensity !== undefined || options.studio_light_intensity !== undefined) {
+      this.setStudioLight(
+        options.studioLightEnabled ?? options.studio_light_enabled,
+        options.studioLightIntensity ?? options.studio_light_intensity
+      );
+    }
+
+    const needRebuild = !this.studioEnvRenderTarget || nextPreset !== this.environmentPreset;
+    if (needRebuild && this.renderer) {
+      const prevRT = this.studioEnvRenderTarget;
+      const built = createProceduralEnvironment(this.renderer, nextPreset);
+      this.studioEnvRenderTarget = built.renderTarget;
+      this.studioEnvTexture = built.texture;
+      this.environmentPreset = built.presetId;
+
+      // Update envMap on all existing physical materials before disposing old RT
+      for (const rec of this.records.values()) {
+        if (rec.object3d?.isMesh && rec.object3d.material && 'envMap' in rec.object3d.material) {
+          if (rec.object3d.material.envMap && rec.object3d.material.envMap.userData?.__sharedEnv) {
+            rec.object3d.material.envMap = this.studioEnvTexture;
+            rec.object3d.material.needsUpdate = true;
+          }
+        }
+      }
+
+      if (prevRT && typeof prevRT.dispose === 'function') {
+        prevRT.dispose();
+      }
+    }
+
+    this.applySceneEnvironment();
+
+    return {
+      ok: true,
+      preset: this.environmentPreset,
+      envIntensity: round3(this.environmentIntensity),
+      env_intensity: round3(this.environmentIntensity),
+      studioLightEnabled: this.studioLightEnabled,
+      studioLightIntensity: round3(this.studioLightIntensity),
+      availablePresets: Object.keys(ENVIRONMENT_PRESETS)
+    };
+  }
+
+  updateAnimatedMaterials(dt, elapsedSec) {
+    if (this.animatedPresetMaterials.size === 0) return;
+    for (const entry of this.animatedPresetMaterials.values()) {
+      if (entry && typeof entry.onUpdate === 'function') {
+        entry.onUpdate(dt, elapsedSec);
+      }
+    }
+  }
+
+  listMaterialPresets(category = 'all') {
+    return listMaterialPresets(category);
   }
 
   generateUniqueId() {
@@ -403,25 +720,87 @@ export class SceneManager {
     }
   }
 
-  createPbrStandardMaterial(materialParams) {
+  createPhysicalMaterial(materialParams, options = {}) {
     const mat = normalizeMaterialParams(materialParams);
-    const isTransparent = mat.transparent || mat.opacity < 0.99;
-    return new THREE.MeshStandardMaterial({
-      color: new THREE.Color(mat.baseColor),
-      roughness: mat.roughness,
-      metalness: mat.metallic,
-      emissive: new THREE.Color(mat.emissiveColor),
-      emissiveIntensity: mat.emissiveIntensity,
-      opacity: mat.opacity,
-      transparent: isTransparent,
-      depthWrite: !isTransparent || mat.opacity >= 0.99,
-      envMapIntensity: 1.15,
-      side: THREE.DoubleSide
-    });
+    const built = createMaterialFromParams(
+      {
+        ...mat,
+        metalness: mat.metallic
+      },
+      this.studioEnvTexture,
+      options
+    );
+    const threeMat = built.material;
+    if (threeMat) {
+      if (mat.vertexColors) {
+        threeMat.vertexColors = true;
+      }
+      if (mat.alphaTest > 0) {
+        threeMat.alphaTest = mat.alphaTest;
+      }
+      if (mat.unlit && !options.forExport) {
+        const unlitMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(mat.baseColor),
+          opacity: mat.opacity,
+          transparent: mat.transparent,
+          side: mat.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+          vertexColors: Boolean(mat.vertexColors)
+        });
+        if (mat.mapDataUri) {
+          unlitMat.map = this._loadDataUriTexture(mat.mapDataUri, true, mat);
+        }
+        disposeMaterialDeep(threeMat);
+        built.material = unlitMat;
+        return built;
+      }
+      const applyTex = (uri, slot, isSrgb) => {
+        if (!uri) return;
+        const tex = this._loadDataUriTexture(uri, isSrgb, mat);
+        if (tex) {
+          threeMat[slot] = tex;
+          threeMat.needsUpdate = true;
+        }
+      };
+      applyTex(mat.mapDataUri, 'map', true);
+      applyTex(mat.normalMapDataUri, 'normalMap', false);
+      applyTex(mat.roughnessMapDataUri, 'roughnessMap', false);
+      applyTex(mat.metalnessMapDataUri, 'metalnessMap', false);
+      applyTex(mat.emissiveMapDataUri, 'emissiveMap', true);
+      applyTex(mat.aoMapDataUri, 'aoMap', false);
+    }
+    return built;
   }
 
-  createMaterialForMode(materialParams) {
+  _loadDataUriTexture(dataUri, isSrgb, matParams) {
+    if (!dataUri || typeof dataUri !== 'string') return null;
+    if (!this._dataUriTextureLoader) {
+      this._dataUriTextureLoader = new THREE.TextureLoader();
+    }
+    const tex = this._dataUriTextureLoader.load(dataUri);
+    tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.flipY = false;
+    const rep = matParams?.uvRepeat || [1, 1];
+    const off = matParams?.uvOffset || [0, 0];
+    tex.repeat.set(rep[0] || 1, rep[1] || 1);
+    tex.offset.set(off[0] || 0, off[1] || 0);
+    if (matParams?.uvRotation) {
+      tex.rotation = matParams.uvRotation;
+    }
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  createPbrStandardMaterial(materialParams, options = {}) {
+    return this.createPhysicalMaterial(materialParams, options).material;
+  }
+
+  createMaterialForMode(materialParams, objectId = null) {
     const mat = normalizeMaterialParams(materialParams);
+    if (objectId) {
+      this.animatedPresetMaterials.delete(objectId);
+    }
     if (this.shadingMode === 'wireframe') {
       return new THREE.MeshBasicMaterial({
         color: '#C6D1E2',
@@ -430,7 +809,11 @@ export class SceneManager {
       });
     }
     if (this.shadingMode === 'material') {
-      return this.createPbrStandardMaterial(mat);
+      const built = this.createPhysicalMaterial(mat);
+      if (objectId && built.animated && typeof built.onUpdate === 'function') {
+        this.animatedPresetMaterials.set(objectId, built);
+      }
+      return built.material;
     }
     const clay = new THREE.Color('#B5BDC8').lerp(new THREE.Color(mat.baseColor), 0.18);
     return new THREE.MeshStandardMaterial({
@@ -448,8 +831,15 @@ export class SceneManager {
     record.object3d.geometry = record.editableMesh.toBufferGeometry();
     if (prevGeom) prevGeom.dispose();
     record.meta.shadeSmooth = record.editableMesh.shadeSmooth;
+    record.meta._geomVersion = (record.meta._geomVersion || 0) + 1;
     if (record.outlineMesh && record.outlineMesh.visible) {
       this.rebuildSelectionOutline(record);
+    }
+    if (this.physicsEngine) {
+      this.physicsEngine.rebuildCollider(record.id);
+    }
+    if (this.fluidEngine) {
+      this.fluidEngine.invalidateEffector(record.id);
     }
   }
 
@@ -484,6 +874,27 @@ export class SceneManager {
       if (ring && ring.material) {
         ring.material.color.set(isSelected ? '#FF8C2A' : record.meta.light.color);
         ring.material.opacity = isSelected ? 1.0 : 0.65;
+      }
+    }
+    if (record.particleVisual) {
+      const baseAccent = record.meta.particle?.colorOverLife?.[1]
+        || record.meta.particle?.colorOverLife?.[0]
+        || '#38BDF8';
+      const ring = record.particleVisual.userData.ringMesh;
+      if (ring && ring.material) {
+        ring.material.color.set(isSelected ? '#FF8C2A' : baseAccent);
+        ring.material.opacity = isSelected ? 1.0 : 0.65;
+      }
+      const core = record.particleVisual.userData.coreMesh;
+      if (core && core.material) {
+        core.material.color.set(isSelected ? '#FF8C2A' : baseAccent);
+      }
+    }
+    if (record.physicsVisual) {
+      const wire = record.physicsVisual.userData.wire;
+      if (wire && wire.material) {
+        const defaultCol = record.meta.primitiveType === 'force_field' ? '#E879F9' : '#38BDF8';
+        wire.material.color.set(isSelected ? '#FF8C2A' : defaultCol);
       }
     }
 
@@ -539,7 +950,16 @@ export class SceneManager {
     const name = payload.name || this.generateUniqueName(baseDisplayName(type));
 
     const isLight = type === 'directional_light' || type === 'point_light';
-    const fallbackColor = payload.color || nextDefaultColor();
+    const isParticleEmitter = type === 'particle_emitter';
+    const isPhysicsFluidHelper = type === 'fluid_domain' || type === 'fluid_inflow' || type === 'fluid_outflow' || type === 'force_field';
+    const particleConfig = isParticleEmitter
+      ? normalizeParticleConfig(payload.particle || payload.particleConfig || payload.config || { preset: payload.preset || 'fire' })
+      : null;
+    const fallbackColor = isParticleEmitter
+      ? (particleConfig.colorOverLife?.[1] || particleConfig.colorOverLife?.[0] || '#FF8C2A')
+      : (type === 'fluid_domain' || type === 'fluid_inflow')
+        ? '#38BDF8'
+        : (type === 'fluid_outflow' ? '#F43F5E' : (type === 'force_field' ? '#A855F7' : (payload.color || nextDefaultColor())));
     const materialParams = normalizeMaterialParams(payload.material || { baseColor: fallbackColor }, fallbackColor);
     const lightParams = isLight ? normalizeLightParams(type, payload.light || payload) : null;
 
@@ -549,6 +969,8 @@ export class SceneManager {
     let jointVisual = null;
     let lightInstance = null;
     let lightVisual = null;
+    let particleVisual = null;
+    let physicsVisual = null;
 
     if (type === 'group') {
       object3d = new THREE.Group();
@@ -559,6 +981,14 @@ export class SceneManager {
       const showHelper = payload.showHelper !== undefined ? Boolean(payload.showHelper) : true;
       jointVisual = createJointVisualHelper(id, showHelper);
       object3d.add(jointVisual);
+    } else if (isParticleEmitter) {
+      object3d = new THREE.Group();
+      particleVisual = createParticleEmitterVisual(fallbackColor, id);
+      object3d.add(particleVisual);
+    } else if (isPhysicsFluidHelper) {
+      object3d = new THREE.Group();
+      physicsVisual = createPhysicsFluidVisual(type, id);
+      object3d.add(physicsVisual);
     } else if (isLight) {
       object3d = new THREE.Group();
       if (type === 'directional_light') {
@@ -566,12 +996,13 @@ export class SceneManager {
         dl.castShadow = lightParams.castShadow;
         dl.shadow.mapSize.set(1024, 1024);
         dl.shadow.camera.near = 0.5;
-        dl.shadow.camera.far = 36;
-        dl.shadow.camera.left = -8;
-        dl.shadow.camera.right = 8;
-        dl.shadow.camera.top = 8;
-        dl.shadow.camera.bottom = -8;
+        dl.shadow.camera.far = 65;
+        dl.shadow.camera.left = -14;
+        dl.shadow.camera.right = 14;
+        dl.shadow.camera.top = 14;
+        dl.shadow.camera.bottom = -14;
         dl.shadow.bias = -0.0005;
+        dl.shadow.normalBias = 0.025;
         const targetObj = new THREE.Object3D();
         targetObj.position.set(0, -2, 0);
         object3d.add(targetObj);
@@ -587,12 +1018,31 @@ export class SceneManager {
         );
         pl.castShadow = lightParams.castShadow;
         pl.shadow.mapSize.set(512, 512);
+        pl.shadow.camera.near = 0.1;
+        pl.shadow.camera.far = Math.max(12, lightParams.distance || 36);
         pl.shadow.bias = -0.0005;
+        pl.shadow.normalBias = 0.02;
         object3d.add(pl);
         lightInstance = pl;
       }
       lightVisual = createLightViewportVisual(type, lightParams.color, id);
       object3d.add(lightVisual);
+    } else if (payload.readOnlyBufferGeometry || payload.readOnlyMeshData) {
+      let geometry = payload.readOnlyBufferGeometry || null;
+      if (!geometry && payload.readOnlyMeshData) {
+        const d = payload.readOnlyMeshData;
+        geometry = new THREE.BufferGeometry();
+        if (d.positions) geometry.setAttribute('position', new THREE.Float32BufferAttribute(d.positions, 3));
+        if (d.normals) geometry.setAttribute('normal', new THREE.Float32BufferAttribute(d.normals, 3));
+        if (d.uvs) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(d.uvs, 2));
+        if (d.colors) geometry.setAttribute('color', new THREE.Float32BufferAttribute(d.colors, 3));
+        if (d.indices) geometry.setIndex(d.indices);
+        if (!d.normals) geometry.computeVertexNormals();
+      }
+      const material = this.createMaterialForMode(materialParams, id);
+      object3d = new THREE.Mesh(geometry, material);
+      object3d.castShadow = true;
+      object3d.receiveShadow = true;
     } else {
       editableMesh = payload.editableMesh
         ? payload.editableMesh.clone()
@@ -603,7 +1053,7 @@ export class SceneManager {
         editableMesh.shadeSmooth = Boolean(payload.shadeSmooth);
       }
       const geometry = editableMesh.toBufferGeometry();
-      const material = this.createMaterialForMode(materialParams);
+      const material = this.createMaterialForMode(materialParams, id);
       object3d = new THREE.Mesh(geometry, material);
       object3d.castShadow = true;
       object3d.receiveShadow = true;
@@ -646,6 +1096,9 @@ export class SceneManager {
       jointVisual,
       lightInstance,
       lightVisual,
+      particleVisual,
+      physicsVisual,
+      particleInstance: null,
       meta: {
         id,
         name,
@@ -657,14 +1110,53 @@ export class SceneManager {
         color: isLight ? lightParams.color : materialParams.baseColor,
         material: materialParams,
         light: lightParams,
-        shadeSmooth: editableMesh ? editableMesh.shadeSmooth : false,
+        particle: particleConfig,
+        physics: payload.physics ? JSON.parse(JSON.stringify(payload.physics)) : null,
+        fluid: payload.fluid ? JSON.parse(JSON.stringify(payload.fluid)) : null,
+        cloth: payload.cloth ? JSON.parse(JSON.stringify(payload.cloth)) : null,
+        forceField: payload.forceField ? JSON.parse(JSON.stringify(payload.forceField)) : (
+          type === 'force_field'
+            ? { enabled: true, fieldType: payload.fieldType || 'wind', strength: 12.0, radius: 8.0, direction: [1, 0, 0] }
+            : null
+        ),
+        shadeSmooth: editableMesh ? editableMesh.shadeSmooth : Boolean(payload.shadeSmooth ?? true),
+        readOnlyRenderMesh: Boolean(payload.readOnlyRenderMesh || payload.readOnlyBufferGeometry || payload.readOnlyMeshData),
         segmentsA: Number(segmentsA) || 0,
-        segmentsB: Number(segmentsB) || 0
+        segmentsB: Number(segmentsB) || 0,
+        _geomVersion: 1
       }
     };
 
     this.records.set(id, record);
     this.orderedIds.push(id);
+    this.syncMetaFromObject(record);
+
+    if (isParticleEmitter && this.particleManager) {
+      object3d.updateMatrixWorld(true);
+      record.particleInstance = this.particleManager.registerEmitter(id, object3d, particleConfig);
+      record.meta.particle = record.particleInstance.getSerializedConfig();
+      record.particleInstance.setVisible(object3d.visible);
+    }
+
+    if (type === 'fluid_domain' && this.fluidEngine && !payload._skipAutoFluidRegister) {
+      if (!payload.scale) {
+        object3d.scale.set(4.5, 3.8, 4.5);
+        object3d.updateMatrixWorld(true);
+      }
+      this.fluidEngine.ensureDomainForObject(id, payload.fluid || {});
+    } else if (type === 'fluid_inflow' && this.fluidEngine && !payload._skipAutoFluidRegister) {
+      if (!payload.scale) {
+        object3d.scale.set(0.35, 0.35, 0.35);
+        object3d.updateMatrixWorld(true);
+      }
+      this.fluidEngine.setObjectFluidRole(id, 'inflow', payload.fluid || {});
+    } else if (type === 'fluid_outflow' && this.fluidEngine && !payload._skipAutoFluidRegister) {
+      if (!payload.scale) {
+        object3d.scale.set(0.6, 0.3, 0.6);
+        object3d.updateMatrixWorld(true);
+      }
+      this.fluidEngine.setObjectFluidRole(id, 'outflow', payload.fluid || {});
+    }
 
     if (payload.select !== false) {
       this.selectedIds = [id];
@@ -675,18 +1167,117 @@ export class SceneManager {
     return record;
   }
 
+  updateParticleEmitter(id, patch = {}) {
+    const rec = this.records.get(id);
+    if (!rec || rec.meta.primitiveType !== 'particle_emitter' || !this.particleManager) {
+      return null;
+    }
+    const updated = this.particleManager.updateEmitterConfig(id, patch);
+    if (!updated) return null;
+    rec.meta.particle = updated;
+    const accent = updated.colorOverLife?.[1] || updated.colorOverLife?.[0] || '#FF8C2A';
+    rec.meta.color = accent;
+    if (rec.particleVisual) {
+      const dirLines = rec.particleVisual.userData.dirLines;
+      if (dirLines?.material) dirLines.material.color.set(accent);
+      this.rebuildSelectionOutline(rec);
+    }
+    return updated;
+  }
+
   updateMaterial(id, patch = {}) {
     const rec = this.records.get(id);
     if (!rec || !rec.object3d.isMesh) return false;
+
+    const requestedPreset = patch.preset ?? patch.presetId;
+    let baseMat = { ...rec.meta.material };
+
+    if (requestedPreset !== undefined) {
+      if (requestedPreset === null || requestedPreset === '') {
+        baseMat.presetId = null;
+      } else {
+        const presetObj = resolveMaterialPreset(requestedPreset);
+        if (!presetObj) {
+          throw new Error(`Unknown material preset '${requestedPreset}'`);
+        }
+        // Reset physical/shader defaults cleanly from preset, then apply explicit patch overrides
+        baseMat = normalizeMaterialParams(
+          {
+            ...presetObj.defaults,
+            presetId: presetObj.id
+          },
+          presetObj.defaults.baseColor || presetObj.previewHex
+        );
+      }
+    }
+
+    // Build explicit override object without undefined/null keys clobbering preset defaults
+    const explicitOverrides = {};
+    const overrideKeys = [
+      'baseColor', 'colorTint', 'color_tint', 'color',
+      'roughness', 'metallic', 'metalness',
+      'emissiveColor', 'emissive_color', 'emissiveIntensity', 'emissive_intensity',
+      'opacity', 'transparent',
+      'transmission', 'ior', 'thickness',
+      'attenuationColor', 'attenuation_color', 'attenuationDistance', 'attenuation_distance',
+      'clearcoat', 'clearcoatRoughness', 'clearcoat_roughness',
+      'sheen', 'sheenRoughness', 'sheen_roughness', 'sheenColor', 'sheen_color',
+      'iridescence', 'iridescenceIOR', 'iridescence_ior',
+      'envMapIntensity', 'env_map_intensity',
+      'doubleSided', 'double_sided',
+      'uvRepeat', 'uv_repeat', 'uvRepeatU', 'uvRepeatV',
+      'bumpScale', 'bump_scale'
+    ];
+    for (const k of overrideKeys) {
+      if (patch[k] !== undefined && patch[k] !== null) {
+        explicitOverrides[k] = patch[k];
+      }
+    }
+
+    // Smart tinting: when recoloring tinted_bottle_glass or neon_emissive via color_tint/baseColor,
+    // automatically mirror the tint onto attenuationColor / emissiveColor unless explicitly overridden.
+    const explicitTint = explicitOverrides.color_tint || explicitOverrides.colorTint || explicitOverrides.baseColor || explicitOverrides.color;
+    if (explicitTint && baseMat.presetId === 'tinted_bottle_glass' && !explicitOverrides.attenuationColor && !explicitOverrides.attenuation_color) {
+      explicitOverrides.attenuationColor = explicitTint;
+    }
+    if (explicitTint && baseMat.presetId === 'neon_emissive' && !explicitOverrides.emissiveColor && !explicitOverrides.emissive_color) {
+      explicitOverrides.emissiveColor = explicitTint;
+    }
+
     const merged = normalizeMaterialParams(
-      { ...rec.meta.material, ...patch },
-      rec.meta.material.baseColor
+      { ...baseMat, ...explicitOverrides, presetId: baseMat.presetId },
+      baseMat.baseColor
     );
+
+    // Ensure user immediately sees refractive glass / procedural materials if currently in Solid clay mode
+    if (this.shadingMode === 'solid' && (merged.presetId || merged.transmission > 0.01 || merged.clearcoat > 0.01)) {
+      this.setShadingMode('material');
+    }
+
     rec.meta.material = merged;
     rec.meta.color = merged.baseColor;
-    rec.object3d.material.dispose();
-    rec.object3d.material = this.createMaterialForMode(merged);
+    disposeMaterialDeep(rec.object3d.material);
+    rec.object3d.material = this.createMaterialForMode(merged, id);
+    if (rec.meta.fluid?.role === 'liquid') {
+      rec.object3d.material.visible = false;
+      rec.object3d.castShadow = false;
+      rec.object3d.receiveShadow = false;
+    }
+    pruneUnusedMaterialTextures(this);
     return true;
+  }
+
+  updateMaterials(ids = [], patch = {}) {
+    const targetIds = Array.isArray(ids) && ids.length > 0
+      ? ids
+      : (this.selectedIds.length > 0 ? [...this.selectedIds] : (this.activeObjectId ? [this.activeObjectId] : []));
+    const updatedIds = [];
+    for (const id of targetIds) {
+      if (this.updateMaterial(id, patch)) {
+        updatedIds.push(id);
+      }
+    }
+    return updatedIds;
   }
 
   updateLight(id, patch = {}) {
@@ -702,11 +1293,20 @@ export class SceneManager {
     if (rec.meta.primitiveType === 'point_light') {
       rec.lightInstance.distance = merged.distance;
       rec.lightInstance.decay = merged.decay;
+      if (rec.lightInstance.shadow?.camera) {
+        rec.lightInstance.shadow.camera.far = Math.max(12, merged.distance || 36);
+        rec.lightInstance.shadow.camera.updateProjectionMatrix();
+      }
+    } else if (rec.lightInstance.target) {
+      rec.object3d.updateMatrixWorld(true);
+      rec.lightInstance.target.updateMatrixWorld(true);
     }
 
     if (rec.lightVisual) {
       const bulb = rec.lightVisual.userData.bulbMesh;
       if (bulb && bulb.material) bulb.material.color.set(merged.color);
+      const ring = rec.lightVisual.userData.ringMesh;
+      if (ring && ring.material) ring.material.color.set(merged.color);
       rec.lightVisual.traverse((child) => {
         if (child.isLineSegments && child.material) {
           child.material.color.set(merged.color);
@@ -792,6 +1392,32 @@ export class SceneManager {
       }
     }
     rec.object3d.updateMatrixWorld(true);
+    if (rec.lightInstance?.target) {
+      rec.lightInstance.target.updateMatrixWorld(true);
+    }
+    this.syncMetaFromObject(rec);
+    if (this.physicsEngine) {
+      if (scale) {
+        this.physicsEngine.rebuildCollider(rec.id);
+      } else {
+        const bodyEntry = this.physicsEngine.bodies.get(rec.id);
+        if (bodyEntry) {
+          this.physicsEngine._syncBodyFromObject(rec.id, bodyEntry);
+          this.physicsEngine._syncDebugWireframes();
+        }
+      }
+      if (!this.physicsEngine.playing && this.physicsEngine.simTime === 0 && this.physicsEngine.bodies.has(rec.id)) {
+        this.physicsEngine.initialStates.set(rec.id, {
+          position: rec.object3d.position.clone(),
+          quaternion: rec.object3d.quaternion.clone(),
+          scale: rec.object3d.scale.clone()
+        });
+      }
+    }
+    if (this.fluidEngine) {
+      this.fluidEngine.invalidateEffector(rec.id);
+      this.fluidEngine.resyncLiquidSourcesAtRest(rec.id);
+    }
     return true;
   }
 
@@ -802,6 +1428,21 @@ export class SceneManager {
     rec.object3d.rotation.set(0, 0, 0);
     rec.object3d.scale.set(1, 1, 1);
     rec.object3d.updateMatrixWorld(true);
+    this.syncMetaFromObject(rec);
+    if (this.physicsEngine) {
+      this.physicsEngine.rebuildCollider(rec.id);
+      if (!this.physicsEngine.playing && this.physicsEngine.simTime === 0 && this.physicsEngine.bodies.has(rec.id)) {
+        this.physicsEngine.initialStates.set(rec.id, {
+          position: rec.object3d.position.clone(),
+          quaternion: rec.object3d.quaternion.clone(),
+          scale: rec.object3d.scale.clone()
+        });
+      }
+    }
+    if (this.fluidEngine) {
+      this.fluidEngine.invalidateEffector(rec.id);
+      this.fluidEngine.resyncLiquidSourcesAtRest(rec.id);
+    }
     return true;
   }
 
@@ -819,6 +1460,9 @@ export class SceneManager {
     if (!rec) return false;
     rec.meta.visible = Boolean(visible);
     rec.object3d.visible = Boolean(visible);
+    if (rec.meta.primitiveType === 'particle_emitter' && this.particleManager) {
+      this.particleManager.setEmitterVisibility(id, rec.meta.visible);
+    }
     if (this.onGizmoUpdate) this.onGizmoUpdate();
     return true;
   }
@@ -929,6 +1573,10 @@ export class SceneManager {
     for (const id of valid) {
       const src = this.records.get(id);
       if (!src) continue;
+      const clonedFluid = src.meta.fluid ? JSON.parse(JSON.stringify(src.meta.fluid)) : null;
+      if (clonedFluid && clonedFluid.role !== 'domain') {
+        delete clonedFluid.domainId;
+      }
       const cloned = this.addPrimitive({
         type: src.meta.primitiveType,
         name: this.generateUniqueName(src.meta.name.replace(/\.\d{3}$/, '')),
@@ -937,6 +1585,11 @@ export class SceneManager {
         color: src.meta.color,
         material: { ...src.meta.material },
         light: src.meta.light ? { ...src.meta.light } : undefined,
+        particle: src.meta.particle ? JSON.parse(JSON.stringify(src.meta.particle)) : undefined,
+        physics: src.meta.physics ? JSON.parse(JSON.stringify(src.meta.physics)) : undefined,
+        fluid: clonedFluid || undefined,
+        cloth: src.meta.cloth ? JSON.parse(JSON.stringify(src.meta.cloth)) : undefined,
+        forceField: src.meta.forceField ? JSON.parse(JSON.stringify(src.meta.forceField)) : undefined,
         editableMesh: src.editableMesh ? src.editableMesh.clone() : null,
         position: {
           x: src.object3d.position.x + 0.65,
@@ -962,6 +1615,15 @@ export class SceneManager {
         const parent = this.records.get(src.meta.parentId);
         parent.object3d.add(cloned.object3d);
         cloned.meta.parentId = src.meta.parentId;
+      }
+      if (cloned.meta.physics && this.physicsEngine) {
+        this.physicsEngine.setRigidBody(cloned.id, cloned.meta.physics);
+      }
+      if (cloned.meta.cloth && this.clothSolver) {
+        this.clothSolver.setupCloth(cloned.id, cloned.meta.cloth);
+      }
+      if (cloned.meta.fluid && cloned.meta.fluid.role && cloned.meta.fluid.role !== 'domain' && this.fluidEngine) {
+        this.fluidEngine.setObjectFluidRole(cloned.id, cloned.meta.fluid.role, cloned.meta.fluid);
       }
       newIds.push(cloned.id);
     }
@@ -1016,6 +1678,26 @@ export class SceneManager {
           if (child.material) child.material.dispose();
         });
       }
+      if (rec.particleVisual) {
+        rec.particleVisual.traverse((child) => {
+          if (child.geometry) child.geometry.dispose();
+          if (child.material) child.material.dispose();
+        });
+      }
+      if (rec.physicsVisual) {
+        rec.physicsVisual.traverse((child) => {
+          if (child.geometry) child.geometry.dispose();
+          if (child.material) child.material.dispose();
+        });
+      }
+      if (rec.meta.primitiveType === 'particle_emitter' && this.particleManager) {
+        this.particleManager.unregisterEmitter(id);
+      }
+      if (this.physicsEngine) {
+        this.physicsEngine.onObjectDeleted(id);
+      } else if (this.fluidEngine) {
+        this.fluidEngine.onObjectDeleted(id);
+      }
       if (rec.lightInstance && rec.lightInstance.dispose) {
         rec.lightInstance.dispose();
       }
@@ -1031,6 +1713,7 @@ export class SceneManager {
         rec.object3d.geometry.dispose();
         disposeMaterialDeep(rec.object3d.material);
       }
+      this.animatedPresetMaterials.delete(id);
       this.records.delete(id);
     }
 
@@ -1047,6 +1730,7 @@ export class SceneManager {
     }
 
     this.refreshAllSelectionVisuals();
+    pruneUnusedMaterialTextures(this);
     return true;
   }
 
@@ -1057,7 +1741,7 @@ export class SceneManager {
 
     for (const rec of this.records.values()) {
       if (rec.object3d.isMesh) {
-        // Keep active mod custom ShaderMaterial / procedural preset intact in Material Preview mode
+        // Keep active mod custom ShaderMaterial intact in Material Preview mode
         const isModMat = Boolean(rec.object3d.material?.userData?.__modId);
         if (isModMat && mode === 'material') {
           if ('wireframe' in rec.object3d.material) {
@@ -1071,7 +1755,12 @@ export class SceneManager {
         }
         if (!isModMat) {
           disposeMaterialDeep(rec.object3d.material);
-          rec.object3d.material = this.createMaterialForMode(rec.meta.material);
+          rec.object3d.material = this.createMaterialForMode(rec.meta.material, rec.id);
+          if (rec.meta.fluid?.role === 'liquid') {
+            rec.object3d.material.visible = false;
+            rec.object3d.castShadow = false;
+            rec.object3d.receiveShadow = false;
+          }
         }
       }
     }
@@ -1108,10 +1797,25 @@ export class SceneManager {
         color: rec.meta.color,
         material: { ...rec.meta.material },
         light: rec.meta.light ? { ...rec.meta.light } : null,
+        particle: rec.meta.particle ? JSON.parse(JSON.stringify(rec.meta.particle)) : null,
+        physics: rec.meta.physics ? JSON.parse(JSON.stringify(rec.meta.physics)) : null,
+        fluid: rec.meta.fluid ? JSON.parse(JSON.stringify(rec.meta.fluid)) : null,
+        cloth: rec.meta.cloth ? JSON.parse(JSON.stringify(rec.meta.cloth)) : null,
+        forceField: rec.meta.forceField ? JSON.parse(JSON.stringify(rec.meta.forceField)) : null,
         shadeSmooth: rec.meta.shadeSmooth,
+        readOnlyRenderMesh: Boolean(rec.meta.readOnlyRenderMesh),
         segmentsA: rec.meta.segmentsA,
         segmentsB: rec.meta.segmentsB,
-        meshData: rec.editableMesh ? rec.editableMesh.serialize() : null
+        meshData: rec.editableMesh ? rec.editableMesh.serialize() : null,
+        readOnlyMeshData: (!rec.editableMesh && rec.meta.readOnlyRenderMesh && rec.object3d?.geometry)
+          ? {
+              positions: Array.from(rec.object3d.geometry.attributes.position?.array || []),
+              normals: rec.object3d.geometry.attributes.normal ? Array.from(rec.object3d.geometry.attributes.normal.array) : null,
+              uvs: rec.object3d.geometry.attributes.uv ? Array.from(rec.object3d.geometry.attributes.uv.array) : null,
+              colors: rec.object3d.geometry.attributes.color ? Array.from(rec.object3d.geometry.attributes.color.array) : null,
+              indices: rec.object3d.geometry.index ? Array.from(rec.object3d.geometry.index.array) : null
+            }
+          : null
       });
     }
 
@@ -1123,8 +1827,14 @@ export class SceneManager {
         enabled: this.studioLightEnabled,
         intensity: round3(this.studioLightIntensity)
       },
+      environment: {
+        preset: this.environmentPreset,
+        intensity: round3(this.environmentIntensity)
+      },
       animation: this.animationEngine ? this.animationEngine.serialize() : null,
       vfx: this.vfxEngine ? this.vfxEngine.serialize() : null,
+      physics: this.physicsEngine ? this.physicsEngine.serialize() : null,
+      fluid: this.fluidEngine ? this.fluidEngine.serialize() : null,
       editState: editSummary
         ? {
             workspaceMode: editSummary.workspaceMode,
@@ -1143,9 +1853,17 @@ export class SceneManager {
     }
     if (this.animationEngine) this.animationEngine.clearAll();
     if (this.vfxEngine) this.vfxEngine.clearAll();
+    if (this.physicsEngine) this.physicsEngine.clearAll();
+    if (this.fluidEngine) this.fluidEngine.clearAllDomains();
 
     if (snapshot.studioLight) {
       this.setStudioLight(snapshot.studioLight.enabled, snapshot.studioLight.intensity);
+    }
+    if (snapshot.environment) {
+      this.configureEnvironment({
+        preset: snapshot.environment.preset,
+        envIntensity: snapshot.environment.intensity
+      });
     }
 
     const list = Array.isArray(snapshot.objects) ? snapshot.objects : [];
@@ -1159,8 +1877,16 @@ export class SceneManager {
         color: item.color,
         material: item.material || { baseColor: item.color || '#8FA3B8' },
         light: item.light || undefined,
+        particle: item.particle || undefined,
+        physics: item.physics || undefined,
+        fluid: item.fluid || undefined,
+        cloth: item.cloth || undefined,
+        forceField: item.forceField || undefined,
+        _skipAutoFluidRegister: true,
         shadeSmooth: item.shadeSmooth,
+        readOnlyRenderMesh: Boolean(item.readOnlyRenderMesh),
         meshData: item.meshData || null,
+        readOnlyMeshData: item.readOnlyMeshData || null,
         position: item.position,
         rotationDeg: item.rotationDeg,
         scale: item.scale,
@@ -1205,6 +1931,12 @@ export class SceneManager {
     if (this.vfxEngine && snapshot.vfx) {
       this.vfxEngine.deserialize(snapshot.vfx);
     }
+    if (this.physicsEngine) {
+      this.physicsEngine.deserialize(snapshot.physics || null);
+    }
+    if (this.fluidEngine) {
+      this.fluidEngine.deserialize(snapshot.fluid || null);
+    }
 
     this.refreshAllSelectionVisuals();
   }
@@ -1219,6 +1951,10 @@ export class SceneManager {
         pickables.push(rec.lightVisual.userData.bulbMesh);
       } else if (rec.jointVisual && rec.jointVisual.visible && rec.jointVisual.userData.coreMesh) {
         pickables.push(rec.jointVisual.userData.coreMesh);
+      } else if (rec.particleVisual && rec.particleVisual.visible && rec.particleVisual.userData.coreMesh) {
+        pickables.push(rec.particleVisual.userData.coreMesh);
+      } else if (rec.physicsVisual && rec.physicsVisual.visible && rec.physicsVisual.userData.pickMesh) {
+        pickables.push(rec.physicsVisual.userData.pickMesh);
       }
     }
     return pickables;
@@ -1346,13 +2082,31 @@ export class SceneManager {
         locked: rec.meta.locked,
         color: rec.meta.color,
         material: {
+          presetId: rec.meta.material.presetId || null,
           baseColor: rec.meta.material.baseColor,
           roughness: round3(rec.meta.material.roughness),
           metallic: round3(rec.meta.material.metallic),
           emissiveColor: rec.meta.material.emissiveColor,
           emissiveIntensity: round3(rec.meta.material.emissiveIntensity),
           opacity: round3(rec.meta.material.opacity),
-          transparent: rec.meta.material.transparent
+          transparent: rec.meta.material.transparent,
+          transmission: round3(rec.meta.material.transmission),
+          ior: round3(rec.meta.material.ior),
+          thickness: round3(rec.meta.material.thickness),
+          attenuationColor: rec.meta.material.attenuationColor,
+          attenuationDistance: round3(rec.meta.material.attenuationDistance),
+          clearcoat: round3(rec.meta.material.clearcoat),
+          clearcoatRoughness: round3(rec.meta.material.clearcoatRoughness),
+          sheen: round3(rec.meta.material.sheen),
+          sheenRoughness: round3(rec.meta.material.sheenRoughness),
+          sheenColor: rec.meta.material.sheenColor,
+          iridescence: round3(rec.meta.material.iridescence),
+          iridescenceIOR: round3(rec.meta.material.iridescenceIOR),
+          envMapIntensity: round3(rec.meta.material.envMapIntensity),
+          doubleSided: Boolean(rec.meta.material.doubleSided),
+          uvRepeatU: round3(rec.meta.material.uvRepeat?.[0] ?? 1),
+          uvRepeatV: round3(rec.meta.material.uvRepeat?.[1] ?? 1),
+          bumpScale: round3(rec.meta.material.bumpScale)
         },
         light: rec.meta.light
           ? {
@@ -1363,6 +2117,11 @@ export class SceneManager {
               decay: round3(rec.meta.light.decay)
             }
           : null,
+        particle: rec.meta.particle ? JSON.parse(JSON.stringify(rec.meta.particle)) : null,
+        physics: rec.meta.physics ? JSON.parse(JSON.stringify(rec.meta.physics)) : null,
+        fluid: rec.meta.fluid ? JSON.parse(JSON.stringify(rec.meta.fluid)) : null,
+        cloth: rec.meta.cloth ? JSON.parse(JSON.stringify(rec.meta.cloth)) : null,
+        forceField: rec.meta.forceField ? JSON.parse(JSON.stringify(rec.meta.forceField)) : null,
         shadeSmooth: rec.meta.shadeSmooth,
         segmentsA: rec.meta.segmentsA,
         segmentsB: rec.meta.segmentsB,
@@ -1384,11 +2143,16 @@ export class SceneManager {
       multiSelectEnabled: this.multiSelectEnabled,
       studioLightEnabled: this.studioLightEnabled,
       studioLightIntensity: round3(this.studioLightIntensity),
+      environment: {
+        preset: this.environmentPreset,
+        intensity: round3(this.environmentIntensity)
+      },
       cameraProjection,
       activeCameraLabel,
       triangleCount: totalTriangles,
       animation: this.animationEngine ? this.animationEngine.getTimelineSummary() : null,
       vfx: this.vfxEngine ? this.vfxEngine.getUiSummary() : null,
+      physics: this.physicsEngine ? this.physicsEngine.getWorldSummary() : null,
       editState: editSummary || {
         workspaceMode: 'object',
         editObjectId: null,

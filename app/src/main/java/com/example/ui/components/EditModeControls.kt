@@ -306,7 +306,13 @@ fun EditOperationParamBar(
     onSeparateSelection: () -> Unit,
     onApplyMergeByDistance: (Float) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    multiSelectEnabled: Boolean = false,
+    selectionMode: SelectionMode = SelectionMode.FACE,
+    selectedEditCount: Int = 0,
+    knifePendingCount: Int = 0,
+    onToggleMultiSelect: () -> Unit = {},
+    onSetSelectionMode: (SelectionMode) -> Unit = {}
 ) {
     var extrudeDist by remember(mode) { mutableFloatStateOf(0.5f) }
     var extrudeText by remember(mode) { mutableStateOf("0.50") }
@@ -693,16 +699,65 @@ fun EditOperationParamBar(
                 }
 
                 EditOpBarMode.KNIFE_SPLIT -> {
+                    val statusText = when {
+                        knifePendingCount > 0 -> "Point 1 placed — tap Point 2 anywhere on the mesh to slice!"
+                        selectionMode == SelectionMode.VERTEX && selectedEditCount >= 2 ->
+                            "$selectedEditCount vertices selected — tap Split Face to cut between the last 2 vertices."
+                        else ->
+                            "Tap 2 points on the mesh to slice, OR pick 2 vertices with Multi-Select and tap Split Face."
+                    }
                     Text(
-                        text = "Tap 2 points on a face in the 3D viewport to knife-slice, or select a face and tap Split Face.",
+                        text = statusText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        color = if (knifePendingCount > 0) StudioCyan else TextSecondary
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { onSetSelectionMode(SelectionMode.VERTEX) }
+                                .testTag("knife_vertex_mode_chip"),
+                            color = if (selectionMode == SelectionMode.VERTEX) StudioCyanContainer else SurfaceElevated,
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selectionMode == SelectionMode.VERTEX) StudioCyan else BorderHairline
+                            )
+                        ) {
+                            Text(
+                                text = "Vertex",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selectionMode == SelectionMode.VERTEX) StudioCyan else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                            )
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(onClick = onToggleMultiSelect)
+                                .testTag("knife_multi_select_chip"),
+                            color = if (multiSelectEnabled) StudioCyanContainer else SurfaceElevated,
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (multiSelectEnabled) StudioCyan else BorderHairline
+                            )
+                        ) {
+                            Text(
+                                text = if (multiSelectEnabled) "Multi ON" else "Multi",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (multiSelectEnabled) StudioCyan else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                            )
+                        }
+
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(9.dp))
@@ -713,9 +768,9 @@ fun EditOperationParamBar(
                             border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.6f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.CallSplit, null, tint = StudioCyan, modifier = Modifier.size(15.dp))
                                 Text(

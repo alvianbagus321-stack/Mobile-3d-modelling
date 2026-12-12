@@ -1,6 +1,7 @@
 package com.example.mcp
 
 import com.example.mods.ModMcpToolSchema
+import com.example.scripting.ScriptingApiDocs
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -30,6 +31,7 @@ interface McpExecutionPort {
     ): McpToolExecutionResult
     suspend fun readCurrentSceneJson(): Result<String>
     suspend fun readInstalledModsJson(): Result<String>
+    suspend fun readScriptingApiDocsMarkdown(): Result<String> = Result.success(ScriptingApiDocs.MARKDOWN)
     fun listExportedResources(): List<ExportEntry> = emptyList()
     suspend fun readExportedResource(
         uri: String,
@@ -245,9 +247,10 @@ class McpProtocolHandler(
                     )
                 }
 
-                val readResult = when (uri) {
-                    McpToolSchemas.SCENE_RESOURCE_URI -> toolExecutor.readCurrentSceneJson()
-                    McpToolSchemas.MODS_RESOURCE_URI -> toolExecutor.readInstalledModsJson()
+                val (readResult, mimeType) = when (uri) {
+                    McpToolSchemas.SCENE_RESOURCE_URI -> toolExecutor.readCurrentSceneJson() to "application/json"
+                    McpToolSchemas.MODS_RESOURCE_URI -> toolExecutor.readInstalledModsJson() to "application/json"
+                    McpToolSchemas.SCRIPTING_DOCS_RESOURCE_URI -> toolExecutor.readScriptingApiDocsMarkdown() to "text/markdown"
                     else -> {
                         val elapsed = System.currentTimeMillis() - startMs
                         McpRuntimeCoordinator.appendLog(
@@ -262,7 +265,7 @@ class McpProtocolHandler(
                             body = jsonRpcError(
                                 responseId,
                                 -32602,
-                                "Resource not found: '$uri'. Available: '${McpToolSchemas.SCENE_RESOURCE_URI}', '${McpToolSchemas.MODS_RESOURCE_URI}', or 'export://{export_id}/{filename}'."
+                                "Resource not found: '$uri'. Available: '${McpToolSchemas.SCENE_RESOURCE_URI}', '${McpToolSchemas.MODS_RESOURCE_URI}', '${McpToolSchemas.SCRIPTING_DOCS_RESOURCE_URI}', or 'export://{export_id}/{filename}'."
                             )
                         )
                     }
@@ -270,20 +273,20 @@ class McpProtocolHandler(
 
                 val elapsed = System.currentTimeMillis() - startMs
                 readResult.fold(
-                    onSuccess = { jsonText ->
+                    onSuccess = { textContent ->
                         McpRuntimeCoordinator.appendLog(
                             method = "resources/read",
                             toolName = uri,
                             success = true,
                             durationMs = elapsed,
-                            summary = "${jsonText.length} chars"
+                            summary = "${textContent.length} chars"
                         )
                         val result = buildJsonObject {
                             putJsonArray("contents") {
                                 addJsonObject {
                                     put("uri", uri)
-                                    put("mimeType", "application/json")
-                                    put("text", jsonText)
+                                    put("mimeType", mimeType)
+                                    put("text", textContent)
                                 }
                             }
                         }

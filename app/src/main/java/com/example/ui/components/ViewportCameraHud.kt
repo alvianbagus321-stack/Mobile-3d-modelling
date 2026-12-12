@@ -1,25 +1,42 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMerge
+import androidx.compose.material.icons.filled.AlignHorizontalCenter
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.LayersClear
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -33,333 +50,374 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.CameraPreset
 import com.example.data.CameraProjection
 import com.example.data.EditState
+import com.example.data.SelectionMode
 import com.example.mods.PerformanceMetrics
 import com.example.mods.SimulationState
-import com.example.ui.theme.BlenderOrange
-import com.example.ui.theme.BlenderOrangeContainer
-import com.example.ui.theme.BorderHairline
-import com.example.ui.theme.MonoMicroStyle
-import com.example.ui.theme.PanelDark
-import com.example.ui.theme.PanelDarkTranslucent
-import com.example.ui.theme.StudioCyan
-import com.example.ui.theme.StudioCyanContainer
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.StudioTokens
 
+/**
+ * Subtle, non-intrusive top-left sub-HUD matching the minimalist Blender mobile look:
+ * "Cube • 12 Tris • 60 FPS" (and optional expanded Performance Telemetry when enabled in overflow menu).
+ */
 @Composable
-fun RightCameraControls(
+fun ViewportSubHud(
+    activeObjectName: String?,
+    objectCount: Int,
+    triangleCount: Int,
+    editState: EditState,
+    metrics: PerformanceMetrics,
+    simulationState: SimulationState,
+    showPerfHud: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        val summaryText = if (editState.isEditMode) {
+            "EDIT • V:${editState.vertexCount} E:${editState.edgeCount} F:${editState.faceCount} • ${metrics.fps} FPS"
+        } else {
+            val subject = activeObjectName ?: "$objectCount Objects"
+            "$subject • $triangleCount Tris • ${metrics.fps} FPS"
+        }
+
+        Text(
+            text = summaryText,
+            style = StudioTokens.TabularCompact,
+            color = if (editState.isEditMode) StudioTokens.AccentCyan else StudioTokens.TextMedium.copy(alpha = 0.85f),
+            maxLines = 1,
+            modifier = Modifier.testTag("viewport_sub_hud_text")
+        )
+
+        AnimatedVisibility(visible = showPerfHud) {
+            PerformanceHudOverlay(
+                metrics = metrics,
+                simulationState = simulationState
+            )
+        }
+    }
+}
+
+/**
+ * Compact "Persp ▾" / "Ortho ▾" floating camera pill placed right below the top-right 3D RGB Axis Gizmo.
+ * Tapping opens camera projection toggle, view presets, Frame Selected, and Reset View without clutter.
+ */
+@Composable
+fun CameraProjectionPill(
     cameraProjection: CameraProjection,
-    isLandscape: Boolean = false,
     onToggleProjection: () -> Unit,
     onSelectPreset: (CameraPreset) -> Unit,
     onFrameSelected: () -> Unit,
     onResetCamera: () -> Unit,
-    onToggleOrientation: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var showViewMenu by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
     val isOrtho = cameraProjection == CameraProjection.ORTHOGRAPHIC
 
-    Surface(
-        modifier = modifier,
-        color = PanelDarkTranslucent,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, BorderHairline),
-        tonalElevation = 3.dp
-    ) {
-        Column(
-            modifier = Modifier.padding(4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+    Box(modifier = modifier) {
+        FloatingGlassSurface(
+            modifier = Modifier
+                .height(28.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .clickable { showMenu = true }
+                .testTag("camera_projection_toggle"),
+            shape = RoundedCornerShape(9.dp),
+            borderColor = if (isOrtho) StudioTokens.AccentCyan.copy(alpha = 0.6f) else StudioTokens.SubtleBorder
         ) {
-            // Persp / Ortho Toggle
-            Box(
-                modifier = Modifier
-                    .size(width = 48.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (isOrtho) StudioCyanContainer else PanelDark.copy(alpha = 0.35f))
-                    .clickable(onClick = onToggleProjection)
-                    .testTag("camera_projection_toggle"),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.padding(start = 9.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = if (isOrtho) {
-                        stringResource(R.string.projection_ortho)
-                    } else {
-                        stringResource(R.string.projection_persp)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isOrtho) StudioCyan else TextPrimary
+                    text = if (isOrtho) stringResource(R.string.projection_ortho) else stringResource(R.string.projection_persp),
+                    style = StudioTokens.TabularCompact.copy(fontWeight = FontWeight.Medium),
+                    color = if (isOrtho) StudioTokens.AccentCyan else StudioTokens.TextHigh
+                )
+                Icon(
+                    imageVector = Icons.Filled.ArrowDropDown,
+                    contentDescription = "Camera View Options",
+                    tint = StudioTokens.TextMedium,
+                    modifier = Modifier.size(16.dp)
                 )
             }
+        }
 
-            // Camera Preset Menu (Front, Back, Left, Right, Top, Bottom, Iso)
-            Box {
-                Box(
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 36.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .clickable { showViewMenu = true }
-                        .testTag("camera_presets_menu_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Videocam,
-                        contentDescription = "Camera View Presets",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(18.dp)
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            containerColor = StudioTokens.GlassSurfaceSolid,
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = if (isOrtho) "Switch to Perspective" else "Switch to Orthographic",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioTokens.AccentOrange
                     )
-                }
+                },
+                onClick = {
+                    showMenu = false
+                    onToggleProjection()
+                },
+                modifier = Modifier.testTag("camera_toggle_projection_item")
+            )
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(Icons.Filled.CenterFocusStrong, null, tint = StudioTokens.TextMedium, modifier = Modifier.size(16.dp))
+                },
+                text = { Text("Frame Selected", style = MaterialTheme.typography.bodySmall, color = StudioTokens.TextHigh) },
+                onClick = {
+                    showMenu = false
+                    onFrameSelected()
+                },
+                modifier = Modifier.testTag("camera_frame_button")
+            )
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(Icons.Filled.RestartAlt, null, tint = StudioTokens.TextMedium, modifier = Modifier.size(16.dp))
+                },
+                text = { Text("Reset Camera", style = MaterialTheme.typography.bodySmall, color = StudioTokens.TextHigh) },
+                onClick = {
+                    showMenu = false
+                    onResetCamera()
+                },
+                modifier = Modifier.testTag("camera_reset_button")
+            )
+            HorizontalDivider(color = StudioTokens.SubtleBorder, modifier = Modifier.padding(vertical = 3.dp))
+            CameraPreset.entries.forEach { preset ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioTokens.TextHigh
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onSelectPreset(preset)
+                    },
+                    modifier = Modifier.testTag("camera_preset_${preset.wireName}")
+                )
+            }
+        }
+    }
+}
 
-                DropdownMenu(
-                    expanded = showViewMenu,
-                    onDismissRequest = { showViewMenu = false },
-                    containerColor = PanelDark
-                ) {
-                    CameraPreset.entries.forEach { preset ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = preset.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary
-                                )
-                            },
-                            onClick = {
-                                showViewMenu = false
-                                onSelectPreset(preset)
-                            },
-                            modifier = Modifier.testTag("camera_preset_${preset.wireName}")
+/**
+ * Contextual Floating Action Pill shown cleanly below the Top Bar ONLY when relevant:
+ * 1. Edit Mode: [Vertex | Edge | Face] + All + Smooth
+ * 2. Multi-Object Selection (2+): [Join | Cut (Bool) | Align | Group]
+ * 3. Physics / Fluid active: [▶ Play / ⏸ | ↺ Reset | Bake]
+ */
+@Composable
+fun ContextualActionPill(
+    isEditMode: Boolean,
+    editState: EditState,
+    selectedCount: Int,
+    selectedMeshCount: Int,
+    hasPhysicsOrFluid: Boolean,
+    isPhysicsPlaying: Boolean,
+    isPhysicsBaking: Boolean,
+    onSelectEditMode: (SelectionMode) -> Unit,
+    onSelectAllEdit: () -> Unit,
+    onToggleShadeSmooth: () -> Unit,
+    onJoinSelected: () -> Unit,
+    onBooleanCutSelected: () -> Unit,
+    onAlignSelected: () -> Unit,
+    onGroupSelected: () -> Unit,
+    onTogglePhysicsPlay: () -> Unit,
+    onResetPhysics: () -> Unit,
+    onBakePhysics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visible = isEditMode || selectedCount >= 2 || hasPhysicsOrFluid
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInVertically { -it / 2 },
+        exit = fadeOut() + slideOutVertically { -it / 2 },
+        modifier = modifier
+    ) {
+        FloatingGlassSurface(
+            shape = StudioTokens.CapsuleShape,
+            borderColor = when {
+                isEditMode -> StudioTokens.AccentCyan.copy(alpha = 0.6f)
+                selectedCount >= 2 -> StudioTokens.AccentOrange.copy(alpha = 0.55f)
+                else -> StudioTokens.SubtleBorder
+            }
+        ) {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                when {
+                    isEditMode -> {
+                        ContextPillChip(
+                            icon = Icons.Filled.FiberManualRecord,
+                            label = "Vertex",
+                            selected = editState.selectionMode == SelectionMode.VERTEX,
+                            accent = StudioTokens.AccentCyan,
+                            testTag = "edit_sel_vertex",
+                            onClick = { onSelectEditMode(SelectionMode.VERTEX) }
+                        )
+                        ContextPillChip(
+                            icon = Icons.Filled.HorizontalRule,
+                            label = "Edge",
+                            selected = editState.selectionMode == SelectionMode.EDGE,
+                            accent = StudioTokens.AccentCyan,
+                            testTag = "edit_sel_edge",
+                            onClick = { onSelectEditMode(SelectionMode.EDGE) }
+                        )
+                        ContextPillChip(
+                            icon = Icons.Filled.CropSquare,
+                            label = "Face",
+                            selected = editState.selectionMode == SelectionMode.FACE,
+                            accent = StudioTokens.AccentCyan,
+                            testTag = "edit_sel_face",
+                            onClick = { onSelectEditMode(SelectionMode.FACE) }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(16.dp)
+                                .background(StudioTokens.SubtleBorder)
+                        )
+                        ContextPillChip(
+                            icon = Icons.Filled.SelectAll,
+                            label = if (editState.selectedIndices.isNotEmpty()) "All (${editState.selectedIndices.size})" else "All",
+                            selected = false,
+                            accent = StudioTokens.TextHigh,
+                            testTag = "edit_select_all_button",
+                            onClick = onSelectAllEdit
+                        )
+                        ContextPillChip(
+                            icon = null,
+                            label = if (editState.shadeSmooth) "Smooth" else "Flat",
+                            selected = editState.shadeSmooth,
+                            accent = StudioTokens.AccentOrange,
+                            testTag = "edit_shade_smooth_toggle",
+                            onClick = onToggleShadeSmooth
+                        )
+                    }
+
+                    selectedCount >= 2 -> {
+                        if (selectedMeshCount >= 2) {
+                            ContextPillChip(
+                                icon = Icons.AutoMirrored.Filled.CallMerge,
+                                label = "Join",
+                                selected = false,
+                                accent = StudioTokens.AccentCyan,
+                                testTag = "viewport_join_button",
+                                onClick = onJoinSelected
+                            )
+                            ContextPillChip(
+                                icon = Icons.Filled.LayersClear,
+                                label = "Cut",
+                                selected = false,
+                                accent = StudioTokens.StatusError,
+                                testTag = "viewport_bool_cut_button",
+                                onClick = onBooleanCutSelected
+                            )
+                        }
+                        ContextPillChip(
+                            icon = Icons.Filled.AlignHorizontalCenter,
+                            label = "Align",
+                            selected = false,
+                            accent = StudioTokens.AccentOrange,
+                            testTag = "viewport_align_button",
+                            onClick = onAlignSelected
+                        )
+                        ContextPillChip(
+                            icon = Icons.Filled.FolderCopy,
+                            label = "Group",
+                            selected = false,
+                            accent = StudioTokens.TextHigh,
+                            testTag = "viewport_group_button",
+                            onClick = onGroupSelected
+                        )
+                    }
+
+                    hasPhysicsOrFluid -> {
+                        ContextPillChip(
+                            icon = if (isPhysicsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            label = if (isPhysicsPlaying) "Pause" else "Play Sim",
+                            selected = isPhysicsPlaying,
+                            accent = StudioTokens.StatusOnline,
+                            testTag = "physics_play_pause_button",
+                            onClick = onTogglePhysicsPlay
+                        )
+                        ContextPillChip(
+                            icon = Icons.Filled.RestartAlt,
+                            label = "Reset",
+                            selected = false,
+                            accent = StudioTokens.TextHigh,
+                            testTag = "physics_reset_button",
+                            onClick = onResetPhysics
+                        )
+                        ContextPillChip(
+                            icon = Icons.Filled.LocalFireDepartment,
+                            label = if (isPhysicsBaking) "Baking…" else "Bake",
+                            selected = isPhysicsBaking,
+                            accent = StudioTokens.AccentOrange,
+                            testTag = "physics_bake_quick_button",
+                            onClick = onBakePhysics
                         )
                     }
                 }
             }
-
-            // Frame Selected
-            Box(
-                modifier = Modifier
-                    .size(width = 48.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .clickable(onClick = onFrameSelected)
-                    .testTag("camera_frame_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.CenterFocusStrong,
-                    contentDescription = stringResource(R.string.action_frame_selected),
-                    tint = TextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            // Reset Camera View
-            Box(
-                modifier = Modifier
-                    .size(width = 48.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .clickable(onClick = onResetCamera)
-                    .testTag("camera_reset_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.RestartAlt,
-                    contentDescription = stringResource(R.string.action_reset_camera),
-                    tint = TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            // Toggle Portrait <-> Landscape Orientation
-            Box(
-                modifier = Modifier
-                    .size(width = 48.dp, height = 36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (isLandscape) BlenderOrangeContainer else PanelDark.copy(alpha = 0.35f))
-                    .clickable(onClick = onToggleOrientation)
-                    .testTag("screen_rotate_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.ScreenRotation,
-                    contentDescription = stringResource(R.string.action_rotate_screen),
-                    tint = if (isLandscape) BlenderOrange else TextPrimary,
-                    modifier = Modifier.size(17.dp)
-                )
-            }
         }
     }
 }
 
 @Composable
-fun ViewportStatsBadge(
-    cameraLabel: String,
-    objectCount: Int,
-    triangleCount: Int,
-    activeObjectName: String?,
-    editState: EditState,
-    modifier: Modifier = Modifier
+private fun ContextPillChip(
+    icon: ImageVector?,
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    testTag: String,
+    onClick: () -> Unit
 ) {
-    Surface(
-        modifier = modifier,
-        color = PanelDarkTranslucent.copy(alpha = 0.82f),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(
-            1.dp,
-            if (editState.isEditMode) StudioCyan.copy(alpha = 0.65f) else BorderHairline.copy(alpha = 0.7f)
+    Row(
+        modifier = Modifier
+            .height(28.dp)
+            .clip(StudioTokens.CapsuleShape)
+            .background(if (selected) accent.copy(alpha = 0.22f) else StudioTokens.CardSurface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) accent else accent.copy(alpha = 0.9f),
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = StudioTokens.TabularCompact.copy(fontWeight = FontWeight.Medium),
+            color = if (selected) accent else StudioTokens.TextHigh,
+            maxLines = 1
         )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            if (editState.isEditMode) {
-                Text(
-                    text = "EDIT",
-                    style = MonoMicroStyle,
-                    color = StudioCyan
-                )
-                Text(
-                    text = "V:${editState.vertexCount} E:${editState.edgeCount} F:${editState.faceCount}",
-                    style = MonoMicroStyle,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "• Sel: ${editState.selectedIndices.size} ${editState.selectionMode.label}",
-                    style = MonoMicroStyle,
-                    color = BlenderOrange
-                )
-            } else {
-                Text(
-                    text = cameraLabel,
-                    style = MonoMicroStyle,
-                    color = BlenderOrange
-                )
-                Text(
-                    text = "•",
-                    style = MonoMicroStyle,
-                    color = TextSecondary
-                )
-                Text(
-                    text = "Obj: $objectCount",
-                    style = MonoMicroStyle,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "Tris: $triangleCount",
-                    style = MonoMicroStyle,
-                    color = TextSecondary
-                )
-                if (activeObjectName != null) {
-                    Text(
-                        text = "| $activeObjectName",
-                        style = MonoMicroStyle,
-                        color = TextPrimary
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun SimulationAndPerfBar(
-    simulationState: SimulationState,
-    showPerfHud: Boolean,
-    fps: Int,
-    onToggleSimulation: () -> Unit,
-    onResetSimulation: () -> Unit,
-    onTogglePerfHud: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val fpsColor = when {
-        fps >= 50 -> Color(0xFF22C55E)
-        fps >= 30 -> BlenderOrange
-        else -> Color(0xFFEF4444)
-    }
-
-    Surface(
-        modifier = modifier,
-        color = PanelDarkTranslucent.copy(alpha = 0.88f),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, BorderHairline.copy(alpha = 0.8f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            // Play / Pause Global Simulation Clock
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (simulationState.running) StudioCyanContainer else PanelDark)
-                    .clickable(onClick = onToggleSimulation)
-                    .testTag("sim_play_pause_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (simulationState.running) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (simulationState.running) {
-                        stringResource(R.string.sim_pause)
-                    } else {
-                        stringResource(R.string.sim_play)
-                    },
-                    tint = if (simulationState.running) StudioCyan else TextPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            // Reset Simulation
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .clickable(onClick = onResetSimulation)
-                    .testTag("sim_reset_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.RestartAlt,
-                    contentDescription = stringResource(R.string.sim_reset),
-                    tint = TextSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-
-            // Toggle Performance HUD (with live FPS indicator)
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (showPerfHud) BlenderOrangeContainer else Color.Transparent)
-                    .clickable(onClick = onTogglePerfHud)
-                    .padding(horizontal = 6.dp, vertical = 5.dp)
-                    .testTag("perf_hud_toggle_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Speed,
-                    contentDescription = stringResource(R.string.perf_hud_toggle),
-                    tint = if (showPerfHud) BlenderOrange else fpsColor,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "${fps} FPS",
-                    style = MonoMicroStyle,
-                    color = if (showPerfHud) BlenderOrange else fpsColor
-                )
-            }
-        }
     }
 }
 
@@ -370,64 +428,41 @@ fun PerformanceHudOverlay(
     modifier: Modifier = Modifier
 ) {
     val fpsColor = when {
-        metrics.fps >= 50 -> Color(0xFF22C55E)
-        metrics.fps >= 30 -> BlenderOrange
-        else -> Color(0xFFEF4444)
+        metrics.fps >= 50 -> StudioTokens.StatusOnline
+        metrics.fps >= 30 -> StudioTokens.StatusWarning
+        else -> StudioTokens.StatusError
     }
 
-    Surface(
+    FloatingGlassSurface(
         modifier = modifier.testTag("perf_hud_overlay"),
-        color = PanelDarkTranslucent.copy(alpha = 0.88f),
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, StudioCyan.copy(alpha = 0.45f))
+        borderColor = StudioTokens.AccentCyan.copy(alpha = 0.4f)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "FPS ${metrics.fps}",
-                    style = MonoMicroStyle,
-                    color = fpsColor
-                )
-                Text(
-                    text = "Draw: ${metrics.drawCalls}",
-                    style = MonoMicroStyle,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "Mods: ${metrics.activeMods}",
-                    style = MonoMicroStyle,
-                    color = StudioCyan
-                )
+                Text("FPS ${metrics.fps}", style = StudioTokens.TabularMonoMicro, color = fpsColor)
+                Text("Draw ${metrics.drawCalls}", style = StudioTokens.TabularMonoMicro, color = StudioTokens.TextHigh)
+                Text("Mods ${metrics.activeMods}", style = StudioTokens.TabularMonoMicro, color = StudioTokens.AccentCyan)
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "V:${metrics.vertices} E:${metrics.edges} F:${metrics.faces}",
-                    style = MonoMicroStyle,
-                    color = TextSecondary
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "GPU Geo:${metrics.geometries} Tex:${metrics.textures}",
-                    style = MonoMicroStyle,
-                    color = TextMuted
+                    text = "Geo ${metrics.geometries} • Tex ${metrics.textures}",
+                    style = StudioTokens.TabularMonoMicro,
+                    color = StudioTokens.TextMedium
                 )
                 Text(
-                    text = if (simulationState.running) "Sim: RUN" else "Sim: PAUSE",
-                    style = MonoMicroStyle,
-                    color = if (simulationState.running) Color(0xFF22C55E) else BlenderOrange
+                    text = if (simulationState.running) "SIM RUN" else "SIM PAUSE",
+                    style = StudioTokens.TabularMonoMicro,
+                    color = if (simulationState.running) StudioTokens.StatusOnline else StudioTokens.TextLow
                 )
             }
         }

@@ -1,154 +1,70 @@
 {
   "id": "liquid-simulation",
-  "name": "Liquid Simulation",
-  "version": "1.0.0",
-  "author": "MeshForge Studio",
-  "description": "Mobile-optimized 60 FPS fluid simulator with Gerstner Water Surface shader mode and 420-droplet InstancedMesh Liquid Particles mode.",
+  "name": "Real 3D Liquid Simulation (PBF)",
+  "version": "2.0.0",
+  "author": "MeshForge Built-In",
+  "description": "True 3D Position-Based Fluids (PBF) simulation with Marching Cubes smooth surface, hollow container collision, two-way rigid body buoyancy, and 6 liquid presets.",
   "entry": "main.js",
-  "permissions": ["scene", "simulation", "ui", "mcp"],
-  "uiPanel": [
+  "defaultEnabled": true,
+  "uiControls": [
     {
-      "id": "sec_liquid_domain",
-      "type": "section",
-      "label": "Liquid Domain & Mode"
-    },
-    {
-      "id": "mode",
-      "type": "dropdown",
-      "label": "Simulation Mode",
-      "action": "set_mode",
-      "default": "water_surface",
-      "options": [
-        { "value": "water_surface", "label": "Water Surface (Gerstner Wave)" },
-        { "value": "liquid_particles", "label": "Liquid Particles (Instanced Droplets)" }
-      ]
-    },
-    {
-      "id": "create_domain",
+      "id": "quick_liquid_setup",
       "type": "button",
-      "label": "Spawn Liquid Domain",
-      "action": "create_domain"
+      "label": "Quick Liquid Setup (Domain + Basin + Faucet)"
     },
     {
-      "id": "clear_domain",
-      "type": "button",
-      "label": "Clear Liquid Domain",
-      "action": "clear_domain"
+      "id": "preset",
+      "type": "select",
+      "label": "Liquid Preset",
+      "default": "water",
+      "options": ["water", "honey_syrup", "molten_lava", "slime_gel", "milk_paint", "blood_oil"]
     },
     {
-      "id": "sec_liquid_params",
-      "type": "section",
-      "label": "Wave & Fluid Parameters"
-    },
-    {
-      "id": "wave_height",
-      "type": "slider",
-      "label": "Wave Height",
-      "action": "set_wave_height",
-      "min": 0.02,
-      "max": 0.65,
-      "step": 0.02,
-      "default": 0.18
-    },
-    {
-      "id": "wave_speed",
-      "type": "slider",
-      "label": "Wave Speed",
-      "action": "set_wave_speed",
-      "min": 0.2,
-      "max": 4.0,
-      "step": 0.1,
-      "default": 1.4
+      "id": "render_mode",
+      "type": "select",
+      "label": "Render Mode",
+      "default": "smooth_surface",
+      "options": ["smooth_surface", "metaball_droplets", "debug_particles"]
     },
     {
       "id": "viscosity",
       "type": "slider",
-      "label": "Particle Viscosity",
-      "action": "set_viscosity",
-      "min": 0.02,
+      "label": "Viscosity",
+      "min": 0.01,
       "max": 0.9,
       "step": 0.02,
-      "default": 0.18
+      "default": 0.04
     },
     {
-      "id": "gravity",
-      "type": "slider",
-      "label": "Gravity",
-      "action": "set_gravity",
-      "min": 1.0,
-      "max": 18.0,
-      "step": 0.5,
-      "default": 9.8
-    },
-    {
-      "id": "liquid_color",
-      "type": "color",
-      "label": "Liquid Color",
-      "action": "set_color",
-      "default": "#0EA5E9"
-    },
-    {
-      "id": "reset_liquid",
+      "id": "play_physics",
       "type": "button",
-      "label": "Reset Fluid Simulation",
-      "action": "reset_liquid"
+      "label": "Play / Pause Liquid Physics"
+    },
+    {
+      "id": "freeze_mesh",
+      "type": "button",
+      "label": "Freeze Liquid to 3D Mesh"
+    },
+    {
+      "id": "clear_liquid",
+      "type": "button",
+      "label": "Reset Liquid Particles"
     }
   ],
   "mcpTools": [
     {
-      "name": "mod_liquid_create_domain",
-      "description": "Creates a 3D liquid simulation domain in either 'water_surface' (Gerstner wave mesh with peak foam & reflection) or 'liquid_particles' (up to 450 instanced glossy droplets with bounding-box physics).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": ["water_surface", "liquid_particles"],
-            "description": "Fluid simulation mode."
-          },
-          "position": {
-            "description": "Domain center position [x,y,z] or {x,y,z}.",
-            "properties": {
-              "x": { "type": "number" },
-              "y": { "type": "number" },
-              "z": { "type": "number" }
-            }
-          },
-          "size": {
-            "description": "Domain dimensions [width, height, depth] or {x,y,z}.",
-            "properties": {
-              "x": { "type": "number" },
-              "y": { "type": "number" },
-              "z": { "type": "number" }
-            }
-          },
-          "color": {
-            "type": "string",
-            "description": "Liquid hex color, e.g. #0EA5E9."
-          },
-          "particle_count": {
-            "type": "integer",
-            "description": "Droplet count for liquid_particles mode (50..450, default 320)."
-          }
-        }
-      }
-    },
-    {
-      "name": "mod_liquid_configure",
-      "description": "Updates active liquid simulation parameters (mode, wave_height, wave_speed, viscosity, gravity, color) or clears the domain.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "mode": {
-            "type": "string",
-            "enum": ["water_surface", "liquid_particles"]
-          },
-          "wave_height": { "type": "number", "description": "Wave amplitude (0.02..0.65)." },
-          "wave_speed": { "type": "number", "description": "Wave speed multiplier (0.2..4.0)." },
-          "viscosity": { "type": "number", "description": "Fluid damping viscosity (0.02..0.9)." },
-          "gravity": { "type": "number", "description": "Gravity acceleration (1.0..18.0)." },
-          "color": { "type": "string", "description": "Liquid hex color." },
-          "clear": { "type": "boolean", "description": "If true, removes the liquid domain." }
+      "name": "mod_liquid_quick_setup",
+      "description": "Spawns a complete real 3D PBF liquid simulation (Fluid Domain, hollow basin effector, and pouring faucet inflow) with a chosen liquid preset.",
+      "parameters": {
+        "preset": {
+          "type": "string",
+          "enum": ["water", "honey_syrup", "molten_lava", "slime_gel", "milk_paint", "blood_oil"],
+          "description": "Liquid physical & visual preset"
+        },
+        "render_mode": {
+          "type": "string",
+          "enum": ["smooth_surface", "metaball_droplets", "debug_particles"],
+          "description": "Visual mesh/particle render mode"
         }
       }
     }

@@ -5,6 +5,7 @@ import { OBJExporter } from './vendor/OBJExporter.js';
 import { OBJLoader } from './vendor/OBJLoader.js';
 import { STLExporter } from './vendor/STLExporter.js';
 import { EditableMesh } from './editableMesh.js';
+import { disposeMaterialDeep } from './mod_runtime.js';
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -43,6 +44,22 @@ function extractMaterialPbrFromThree(mat) {
   const emissiveIntensity = Number.isFinite(src.emissiveIntensity) ? src.emissiveIntensity : 0;
   const opacity = Number.isFinite(src.opacity) ? src.opacity : 1;
   const transparent = Boolean(src.transparent) || opacity < 0.99;
+  const transmission = Number.isFinite(src.transmission) ? src.transmission : 0;
+  const ior = Number.isFinite(src.ior) ? src.ior : 1.5;
+  const thickness = Number.isFinite(src.thickness) ? src.thickness : 0;
+  const attenuationColor = src.attenuationColor ? `#${src.attenuationColor.getHexString().toUpperCase()}` : '#FFFFFF';
+  const attenuationDistance = Number.isFinite(src.attenuationDistance) && src.attenuationDistance < 1000
+    ? src.attenuationDistance
+    : 5.0;
+  const clearcoat = Number.isFinite(src.clearcoat) ? src.clearcoat : 0;
+  const clearcoatRoughness = Number.isFinite(src.clearcoatRoughness) ? src.clearcoatRoughness : 0.1;
+  const sheen = Number.isFinite(src.sheen) ? src.sheen : 0;
+  const sheenRoughness = Number.isFinite(src.sheenRoughness) ? src.sheenRoughness : 0.5;
+  const sheenColor = src.sheenColor ? `#${src.sheenColor.getHexString().toUpperCase()}` : '#FFFFFF';
+  const iridescence = Number.isFinite(src.iridescence) ? src.iridescence : 0;
+  const iridescenceIOR = Number.isFinite(src.iridescenceIOR) ? src.iridescenceIOR : 1.3;
+  const envMapIntensity = Number.isFinite(src.envMapIntensity) ? src.envMapIntensity : 1.15;
+  const doubleSided = src.side === THREE.DoubleSide;
 
   return {
     baseColor,
@@ -51,7 +68,21 @@ function extractMaterialPbrFromThree(mat) {
     emissiveColor,
     emissiveIntensity,
     opacity,
-    transparent
+    transparent,
+    transmission,
+    ior,
+    thickness,
+    attenuationColor,
+    attenuationDistance,
+    clearcoat,
+    clearcoatRoughness,
+    sheen,
+    sheenRoughness,
+    sheenColor,
+    iridescence,
+    iridescenceIOR,
+    envMapIntensity,
+    doubleSided
   };
 }
 
@@ -120,7 +151,12 @@ export class SceneIOManager {
       let node = null;
       if (rec.editableMesh && rec.object3d.isMesh) {
         const geom = rec.editableMesh.toBufferGeometry();
-        const pbrMat = sm.createPbrStandardMaterial(rec.meta.material);
+        const pbrMat = sm.createPhysicalMaterial(rec.meta.material, { forExport: true }).material;
+        node = new THREE.Mesh(geom, pbrMat);
+        meshCount += 1;
+      } else if (rec.object3d.isMesh && rec.object3d.geometry) {
+        const geom = rec.object3d.geometry.clone();
+        const pbrMat = sm.createPhysicalMaterial(rec.meta.material, { forExport: true }).material;
         node = new THREE.Mesh(geom, pbrMat);
         meshCount += 1;
       } else if (rec.meta.primitiveType === 'group' || rec.meta.primitiveType === 'joint') {
@@ -180,14 +216,13 @@ export class SceneIOManager {
       if (child.isMesh) {
         if (child.geometry) child.geometry.dispose();
         if (child.material) {
-          if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-          else child.material.dispose();
+          disposeMaterialDeep(child.material);
         }
       }
     });
   }
 
-  exportPblend(cameraMeta = null, cameraBookmarks = {}) {
+  exportPblend(cameraMeta = null, cameraBookmarks = {}, projectScripts = []) {
     const snap = this.sceneManager.captureFullSnapshot(null);
     const project = {
       format: 'pblend',
@@ -199,13 +234,20 @@ export class SceneIOManager {
         enabled: this.sceneManager.studioLightEnabled,
         intensity: this.sceneManager.studioLightIntensity
       },
+      environment: snap.environment || {
+        preset: this.sceneManager.environmentPreset || 'studio_softbox',
+        intensity: this.sceneManager.environmentIntensity ?? 1.0
+      },
       camera: cameraMeta,
       cameraBookmarks: cameraBookmarks && typeof cameraBookmarks === 'object' ? cameraBookmarks : {},
       objects: snap.objects,
       selectedIds: snap.selectedIds,
       activeObjectId: snap.activeObjectId,
       animation: snap.animation || null,
-      vfx: snap.vfx || null
+      vfx: snap.vfx || null,
+      physics: snap.physics || null,
+      fluid: snap.fluid || null,
+      scripts: Array.isArray(projectScripts) ? projectScripts : []
     };
     const json = JSON.stringify(project, null, 2);
     return {
@@ -225,8 +267,11 @@ export class SceneIOManager {
       selectedIds: data.selectedIds || [],
       activeObjectId: data.activeObjectId || null,
       studioLight: data.studioLight || null,
+      environment: data.environment || null,
       animation: data.animation || null,
-      vfx: data.vfx || null
+      vfx: data.vfx || null,
+      physics: data.physics || null,
+      fluid: data.fluid || null
     });
     if (data.shadingMode) {
       this.sceneManager.setShadingMode(data.shadingMode);
@@ -236,7 +281,8 @@ export class SceneIOManager {
       camera: data.camera || null,
       cameraBookmarks: data.cameraBookmarks && typeof data.cameraBookmarks === 'object'
         ? data.cameraBookmarks
-        : {}
+        : {},
+      scripts: Array.isArray(data.scripts) ? data.scripts : []
     };
   }
 
@@ -474,6 +520,216 @@ export class SceneIOManager {
     return {
       importedIds: createdIds,
       meshCount: extracted.length
+    };
+  }
+
+  /**
+   * Ingests a pre-parsed, pre-sanitized ImportedScenePackage produced by the
+   * Native Kotlin UniversalModelImporter (GLB, glTF, OBJ+MTL, STL, FBX, PLY, DAE, ZIP).
+   */
+  importNativeModel(pkg = {}) {
+    const nodes = Array.isArray(pkg.nodes) ? pkg.nodes : [];
+    if (nodes.length === 0) {
+      throw new Error('Native model package contains no nodes');
+    }
+
+    const texturesMap = (pkg.textures && typeof pkg.textures === 'object') ? pkg.textures : {};
+    const sourceBaseName = sanitizeBaseName(pkg.sourceName, 'ImportedModel');
+    const sm = this.sceneManager;
+    const RAD_TO_DEG = 180 / Math.PI;
+
+    const rootNodes = nodes.filter((n) => !n.parentNodeId);
+    const createdIds = [];
+    const nodeIdToSceneId = new Map();
+    let wrapperGroupId = null;
+
+    // Wrap multi-root imports in a clean parent group for convenient transform gizmo control
+    if (rootNodes.length > 1) {
+      const grp = sm.addPrimitive({
+        type: 'group',
+        name: sm.generateUniqueName(sourceBaseName),
+        position: { x: 0, y: 0, z: 0 },
+        select: false
+      });
+      wrapperGroupId = grp.id;
+      createdIds.push(grp.id);
+    }
+
+    let meshCount = 0;
+    let highPolyCount = 0;
+
+    for (const node of nodes) {
+      const posArr = Array.isArray(node.position) ? node.position : [0, 0, 0];
+      const rotArr = Array.isArray(node.rotation) ? node.rotation : [0, 0, 0];
+      const sclArr = Array.isArray(node.scale) ? node.scale : [1, 1, 1];
+      const transformOpts = {
+        position: { x: Number(posArr[0]) || 0, y: Number(posArr[1]) || 0, z: Number(posArr[2]) || 0 },
+        rotationDeg: {
+          x: (Number(rotArr[0]) || 0) * RAD_TO_DEG,
+          y: (Number(rotArr[1]) || 0) * RAD_TO_DEG,
+          z: (Number(rotArr[2]) || 0) * RAD_TO_DEG
+        },
+        scale: { x: Number(sclArr[0]) || 1, y: Number(sclArr[1]) || 1, z: Number(sclArr[2]) || 1 }
+      };
+
+      const displayName = sm.generateUniqueName(node.name || sourceBaseName);
+
+      if (!node.mesh) {
+        const grp = sm.addPrimitive({
+          type: 'group',
+          name: displayName,
+          ...transformOpts,
+          select: false
+        });
+        nodeIdToSceneId.set(node.nodeId, grp.id);
+        createdIds.push(grp.id);
+        continue;
+      }
+
+      const m = node.mesh;
+      const matRaw = m.material || {};
+      const resolveTexUri = (texId) => (texId && texturesMap[texId] ? texturesMap[texId].dataUri : null);
+
+      const hasVertexColors = Array.isArray(m.colors) && m.colors.length >= 9;
+      const materialParams = {
+        baseColor: matRaw.color || '#CCCCCC',
+        metallic: matRaw.metalness ?? 0.0,
+        roughness: matRaw.roughness ?? 0.55,
+        opacity: matRaw.opacity ?? 1.0,
+        transparent: Boolean(matRaw.transparent),
+        alphaTest: matRaw.alphaTest ?? 0.0,
+        doubleSided: Boolean(matRaw.doubleSided),
+        unlit: Boolean(matRaw.unlit),
+        emissiveColor: matRaw.emissive || '#000000',
+        emissiveIntensity: matRaw.emissiveIntensity ?? 0.0,
+        transmission: matRaw.transmission ?? 0.0,
+        ior: matRaw.ior ?? 1.5,
+        thickness: matRaw.thickness ?? 0.0,
+        attenuationColor: matRaw.attenuationColor || '#FFFFFF',
+        attenuationDistance: matRaw.attenuationDistance > 0 ? matRaw.attenuationDistance : 5.0,
+        clearcoat: matRaw.clearcoat ?? 0.0,
+        clearcoatRoughness: matRaw.clearcoatRoughness ?? 0.0,
+        sheen: matRaw.sheen ?? 0.0,
+        sheenRoughness: matRaw.sheenRoughness ?? 0.5,
+        sheenColor: matRaw.sheenColor || '#FFFFFF',
+        iridescence: matRaw.iridescence ?? 0.0,
+        uvRepeat: Array.isArray(matRaw.uvScale) ? matRaw.uvScale : [1, 1],
+        uvOffset: Array.isArray(matRaw.uvOffset) ? matRaw.uvOffset : [0, 0],
+        uvRotation: Number(matRaw.uvRotation) || 0,
+        vertexColors: hasVertexColors,
+        mapDataUri: resolveTexUri(matRaw.baseColorTextureId),
+        normalMapDataUri: resolveTexUri(matRaw.normalTextureId),
+        roughnessMapDataUri: resolveTexUri(matRaw.roughnessTextureId),
+        metalnessMapDataUri: resolveTexUri(matRaw.metallicTextureId),
+        emissiveMapDataUri: resolveTexUri(matRaw.emissiveTextureId),
+        aoMapDataUri: resolveTexUri(matRaw.occlusionTextureId)
+      };
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(m.positions || [], 3));
+      if (Array.isArray(m.normals) && m.normals.length === (m.positions?.length || 0)) {
+        geom.setAttribute('normal', new THREE.Float32BufferAttribute(m.normals, 3));
+      }
+      if (Array.isArray(m.uvs) && m.uvs.length > 0) {
+        geom.setAttribute('uv', new THREE.Float32BufferAttribute(m.uvs, 2));
+      }
+      if (hasVertexColors) {
+        geom.setAttribute('color', new THREE.Float32BufferAttribute(m.colors, 3));
+      }
+      if (Array.isArray(m.indices) && m.indices.length >= 3) {
+        geom.setIndex(m.indices);
+      }
+      if (!geom.attributes.normal) {
+        geom.computeVertexNormals();
+      }
+
+      const isReadOnly = Boolean(m.readOnlyRenderMesh) || hasVertexColors;
+      let rec;
+      if (isReadOnly) {
+        if (m.readOnlyRenderMesh) highPolyCount += 1;
+        rec = sm.addPrimitive({
+          type: 'imported',
+          name: displayName,
+          readOnlyBufferGeometry: geom,
+          readOnlyRenderMesh: Boolean(m.readOnlyRenderMesh),
+          material: materialParams,
+          shadeSmooth: true,
+          ...transformOpts,
+          select: false
+        });
+      } else {
+        const editableMesh = EditableMesh.fromBufferGeometry(geom, true);
+        geom.dispose();
+        rec = sm.addPrimitive({
+          type: 'imported',
+          name: displayName,
+          editableMesh,
+          material: materialParams,
+          shadeSmooth: true,
+          ...transformOpts,
+          select: false
+        });
+      }
+
+      nodeIdToSceneId.set(node.nodeId, rec.id);
+      createdIds.push(rec.id);
+      meshCount += 1;
+    }
+
+    // Wire parent-child hierarchy while preserving local transforms
+    for (const node of nodes) {
+      const childSceneId = nodeIdToSceneId.get(node.nodeId);
+      if (!childSceneId) continue;
+      const targetParentId = node.parentNodeId
+        ? nodeIdToSceneId.get(node.parentNodeId)
+        : wrapperGroupId;
+      if (targetParentId && sm.records.has(targetParentId) && sm.records.has(childSceneId)) {
+        const childRec = sm.records.get(childSceneId);
+        const parentRec = sm.records.get(targetParentId);
+        parentRec.object3d.add(childRec.object3d);
+        childRec.meta.parentId = targetParentId;
+      }
+    }
+
+    // Import TRS animation clips into Timeline if present
+    let animationTracksImported = 0;
+    const animations = Array.isArray(pkg.animations) ? pkg.animations : [];
+    if (animations.length > 0 && sm.animationEngine) {
+      const fps = sm.animationEngine.fps || 24;
+      for (const track of animations) {
+        const targetSceneId = nodeIdToSceneId.get(track.targetNodeId);
+        if (!targetSceneId || !Array.isArray(track.keyframes)) continue;
+        for (const kf of track.keyframes) {
+          const frame = Math.max(0, Math.round((Number(kf.time) || 0) * fps));
+          const vals = Array.isArray(kf.values) ? kf.values : [];
+          if (vals.length < 3) continue;
+          const propKey = track.property === 'rotation'
+            ? 'rotationDeg'
+            : (track.property === 'scale' ? 'scale' : 'position');
+          const valueObj = propKey === 'rotationDeg'
+            ? { x: vals[0] * RAD_TO_DEG, y: vals[1] * RAD_TO_DEG, z: vals[2] * RAD_TO_DEG }
+            : { x: vals[0], y: vals[1], z: vals[2] };
+          try {
+            sm.animationEngine.setKeyframes(targetSceneId, frame, { [propKey]: valueObj }, 'linear');
+          } catch (_) {
+            // Skip invalid keyframe gracefully
+          }
+        }
+        animationTracksImported += 1;
+      }
+    }
+
+    const selectTarget = wrapperGroupId
+      ? [wrapperGroupId]
+      : (rootNodes.map((n) => nodeIdToSceneId.get(n.nodeId)).filter(Boolean));
+    sm.selectObjects(selectTarget.length > 0 ? selectTarget : createdIds.slice(0, 1), false);
+
+    return {
+      importedIds: createdIds,
+      rootIds: selectTarget,
+      meshCount,
+      highPolyCount,
+      animationTracksImported
     };
   }
 }

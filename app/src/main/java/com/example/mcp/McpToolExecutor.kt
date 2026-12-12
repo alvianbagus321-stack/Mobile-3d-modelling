@@ -6,6 +6,8 @@ import com.example.engine.SceneCommandBus
 import com.example.engine.StudioRuntimeRegistry
 import com.example.mods.ModMcpToolSchema
 import com.example.mods.ModRepository
+import com.example.scripting.ScriptRepository
+import com.example.scripting.ScriptingApiDocs
 import com.example.service.ProjectFileService
 import com.example.service.VideoResolution
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +35,12 @@ class McpToolExecutor(
     private val commandBus: SceneCommandBus,
     private val projectFileService: ProjectFileService,
     private val modRepository: ModRepository,
-    private val exportFileManager: ExportFileManager = StudioRuntimeRegistry.getExportFileManager(appContext)
+    private val exportFileManager: ExportFileManager = StudioRuntimeRegistry.getExportFileManager(appContext),
+    private val scriptRepository: ScriptRepository = StudioRuntimeRegistry.scriptRepository
 ) : McpExecutionPort {
     override fun getActiveModTools(): List<ModMcpToolSchema> = modRepository.getActiveMcpTools()
+
+    override suspend fun readScriptingApiDocsMarkdown(): Result<String> = Result.success(ScriptingApiDocs.MARKDOWN)
 
     override fun listExportedResources(): List<ExportEntry> = exportFileManager.listExports()
 
@@ -108,6 +113,9 @@ class McpToolExecutor(
             "list_exported_files" -> return runOfflineTool("List exports error") { execListExportedFiles(requestContext) }
             "download_exported_file" -> return runOfflineTool("Download chunk error") { execDownloadExportedFile(args) }
             "delete_exported_file" -> return runOfflineTool("Delete export error") { execDeleteExportedFile(args) }
+            "get_scripting_api_docs" -> return runOfflineTool("Scripting docs error") { execGetScriptingApiDocs(args) }
+            "manage_scripts" -> return runOfflineTool("Manage scripts error") { execManageScripts(args) }
+            "list_material_presets" -> return runOfflineTool("List material presets error") { execListMaterialPresets(args) }
         }
 
         if (!commandBus.isEngineReady.value) {
@@ -149,8 +157,27 @@ class McpToolExecutor(
                 "cut_and_slice_mesh" -> execCutAndSliceMesh(args)
                 "separate_mesh" -> execSeparateMesh(args)
                 "export_asset" -> execExportAsset(args, requestContext)
+                "create_or_update_particle_emitter" -> execCreateOrUpdateParticleEmitter(args)
+                "run_script" -> execRunScript(args)
+                "configure_physics_world" -> execConfigurePhysicsWorld(args)
+                "set_rigid_body" -> execSetRigidBody(args)
+                "add_physics_constraint" -> execAddPhysicsConstraint(args)
+                "apply_physics_force" -> execApplyPhysicsForce(args)
+                "setup_cloth_simulation" -> execSetupClothSimulation(args)
+                "setup_liquid_simulation" -> execSetupLiquidSimulation(args)
+                "bake_physics_and_fluid" -> execBakePhysicsAndFluid(args)
+                "physics_query" -> execPhysicsQuery(args)
+                "configure_environment" -> execConfigureEnvironment(args)
+                "apply_modifier" -> execApplyModifier(args)
+                "import_model" -> execImportModel(args)
                 else -> execDynamicModTool(toolName, args)
             }
+        } catch (err: SecurityException) {
+            McpToolExecutionResult(
+                isError = true,
+                textPayload = errorJson(err.message ?: "Blocked unsafe path or URL"),
+                summary = err.message ?: "Security violation"
+            )
         } catch (err: IllegalArgumentException) {
             McpToolExecutionResult(
                 isError = true,
@@ -273,6 +300,80 @@ class McpToolExecutor(
         return McpToolExecutionResult(false, out.toString(), summary = "Edit: ${args.str("operation")}")
     }
 
+    private fun execListMaterialPresets(args: JsonObject): McpToolExecutionResult {
+        val category = args.str("category")?.lowercase()?.trim() ?: "all"
+        val search = args.str("search")?.trim() ?: ""
+        val filtered = com.example.data.MaterialPresetCatalog.filter(category, search)
+        val arr = JSONArray()
+        for (p in filtered) {
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("category", p.category)
+                put("type", p.type)
+                put("description", p.description)
+                put("preview_hex", p.previewHex)
+                put("animated", p.animated)
+            })
+        }
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("category", category)
+            put("count", filtered.size)
+            put("presets", arr)
+        }
+        return McpToolExecutionResult(false, out.toString(), summary = "${filtered.size} material preset(s)")
+    }
+
+    private suspend fun execConfigureEnvironment(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileConfigureEnvironmentCommand(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Configure environment failed"), summary = res.error ?: "Error")
+        }
+        val out = JSONObject(res.result.toString()).apply { put("ok", true) }
+        return McpToolExecutionResult(false, out.toString(), summary = "Env: ${out.optString("preset")}")
+    }
+
+    private suspend fun execApplyModifier(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileApplyModifierCommand(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Apply modifier failed"), summary = res.error ?: "Error")
+        }
+        val out = JSONObject(res.result.toString()).apply { put("ok", true) }
+        return McpToolExecutionResult(false, out.toString(), summary = "Modifier: ${payload.optString("modifier")}")
+    }
+
+    private suspend fun execImportModel(args: JsonObject): McpToolExecutionResult {
+        val parsed = parseImportModelArgs(args)
+        val pkg = McpModelImportHelper.loadAndParseModel(appContext, parsed)
+        val outcome = projectFileService.dispatchImportedPackage(pkg)
+        if (!outcome.ok) {
+            return McpToolExecutionResult(
+                isError = true,
+                textPayload = errorJson(outcome.message),
+                summary = outcome.message
+            )
+        }
+        val report = pkg.report
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("imported_object_ids", JSONArray(outcome.importedObjectIds))
+            put("object_count", report.objectCount)
+            put("total_vertices", report.totalVertices)
+            put("total_faces", report.totalFaces)
+            put("total_triangles", report.totalTriangles)
+            put("bounding_box", JSONObject(report.boundingBox.toJson().toString()))
+            put("import_report", JSONObject(report.toJson().toString()))
+        }
+        return McpToolExecutionResult(
+            isError = false,
+            textPayload = out.toString(),
+            summary = "Imported ${report.sourceName} (${report.objectCount} obj, ${report.totalTriangles} tri)"
+        )
+    }
+
     private suspend fun execSetMaterial(args: JsonObject): McpToolExecutionResult {
         val (cmd, payload) = compileSetMaterial(args)
         val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
@@ -282,8 +383,11 @@ class McpToolExecutor(
         val out = JSONObject().apply {
             put("ok", true)
             put("object_id", res.result.optString("objectId", payload.optString("id")))
+            res.result.optJSONArray("objectIds")?.let { put("object_ids", it) }
+            put("updated_count", res.result.optInt("updatedCount", 1))
+            if (payload.has("preset")) put("preset", payload.optString("preset"))
         }
-        return McpToolExecutionResult(false, out.toString(), summary = "Updated PBR material")
+        return McpToolExecutionResult(false, out.toString(), summary = "Updated Physical/PBR material")
     }
 
     private suspend fun execBatchBuildCommands(args: JsonObject): McpToolExecutionResult {
@@ -936,6 +1040,425 @@ class McpToolExecutor(
         return McpToolExecutionResult(false, out.toString(), summary = msg)
     }
 
+    // ==================== PARTICLE EMITTER & IN-APP SCRIPTING MCP TOOLS ====================
+
+    private suspend fun execCreateOrUpdateParticleEmitter(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileParticleEmitterCommand(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(
+                isError = true,
+                textPayload = errorJson(res.error ?: "Particle emitter command failed"),
+                summary = res.error ?: "Particle error"
+            )
+        }
+        val action = args.str("action")?.lowercase() ?: "create"
+        val emitterId = res.result.optString("emitterId", res.result.optString("objectId", payload.optString("emitterId")))
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("action", action)
+            if (emitterId.isNotBlank()) put("emitter_id", emitterId)
+            if (res.result.has("name")) put("name", res.result.optString("name"))
+            res.result.optJSONObject("config")?.let { put("config", it) }
+            if (res.result.has("spawned")) put("spawned", res.result.optInt("spawned"))
+            if (res.result.has("deletedId")) put("deleted_id", res.result.optString("deletedId"))
+        }
+        val summary = when (action) {
+            "create" -> "Created emitter ${out.optString("name", emitterId)}"
+            "update" -> "Updated emitter $emitterId"
+            "trigger_burst" -> "Burst ${out.optInt("spawned", 0)} particles"
+            "delete" -> "Deleted emitter $emitterId"
+            else -> "Particle $action"
+        }
+        return McpToolExecutionResult(false, out.toString(), summary = summary)
+    }
+
+    private suspend fun execRunScript(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileRunScriptCommand(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = SCRIPT_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(
+                isError = true,
+                textPayload = errorJson(res.error ?: "Script execution failed"),
+                summary = res.error ?: "Script failed"
+            )
+        }
+        val scriptError = if (res.result.has("error") && !res.result.isNull("error")) {
+            res.result.optString("error").ifBlank { null }
+        } else null
+        val errorLine = if (res.result.has("errorLine") && !res.result.isNull("errorLine")) {
+            res.result.optInt("errorLine")
+        } else null
+        val scriptId = res.result.optString("scriptId", payload.optString("scriptId"))
+        val logs = res.result.optJSONArray("logs") ?: JSONArray()
+        val createdObjects = res.result.optJSONArray("createdObjectIds") ?: JSONArray()
+        val createdEmitters = res.result.optJSONArray("createdEmitterIds") ?: JSONArray()
+        val hasLoop = res.result.optBoolean("hasActiveUpdateLoop", false)
+        val execMs = res.result.optDouble("executionTimeMs", 0.0)
+
+        val out = JSONObject().apply {
+            put("ok", scriptError == null)
+            put("script_id", scriptId)
+            put("logs", logs)
+            put("created_object_ids", createdObjects)
+            put("created_emitter_ids", createdEmitters)
+            put("has_active_update_loop", hasLoop)
+            put("execution_time_ms", execMs)
+            put("error", scriptError ?: JSONObject.NULL)
+            if (errorLine != null) put("error_line", errorLine)
+        }
+        val summary = if (scriptError != null) {
+            "Script err${if (errorLine != null) " L$errorLine" else ""}: ${scriptError.take(40)}"
+        } else {
+            "Ran '$scriptId' (${createdObjects.length()} obj, ${createdEmitters.length()} emit)"
+        }
+        return McpToolExecutionResult(
+            isError = scriptError != null,
+            textPayload = out.toString(),
+            summary = summary
+        )
+    }
+
+    private suspend fun execManageScripts(args: JsonObject): McpToolExecutionResult {
+        val action = args.str("action")?.lowercase()
+            ?: throw IllegalArgumentException("'action' is required (list, get, save, delete, stop, stop_all, run_saved, list_templates)")
+
+        return when (action) {
+            "list_templates" -> {
+                val arr = JSONArray()
+                ScriptingApiDocs.BUILTIN_TEMPLATES.forEach { tpl ->
+                    arr.put(JSONObject().apply {
+                        put("id", tpl.id)
+                        put("name", tpl.name)
+                        put("description", tpl.description)
+                        put("code", tpl.code)
+                    })
+                }
+                val out = JSONObject().apply {
+                    put("ok", true)
+                    put("count", arr.length())
+                    put("templates", arr)
+                }
+                McpToolExecutionResult(false, out.toString(), summary = "${arr.length()} built-in templates")
+            }
+
+            "list" -> {
+                val saved = withContext(Dispatchers.IO) { scriptRepository.listScripts(appContext) }
+                val savedArr = JSONArray()
+                saved.forEach { entry ->
+                    savedArr.put(JSONObject().apply {
+                        put("script_id", entry.id)
+                        put("name", entry.name)
+                        put("auto_run_on_load", entry.autoRunOnLoad)
+                        put("updated_at_ms", entry.updatedAtMs)
+                        put("size_bytes", entry.code.toByteArray().size)
+                    })
+                }
+                var activeArr = JSONArray()
+                var projectScriptsArr = JSONArray()
+                if (commandBus.isEngineReady.value) {
+                    val liveRes = commandBus.dispatch(CommandProtocol.SCRIPT_LIST_ACTIVE, timeoutMs = TOOL_TIMEOUT_MS)
+                    if (liveRes.ok) {
+                        activeArr = liveRes.result.optJSONArray("activeScripts") ?: JSONArray()
+                        projectScriptsArr = liveRes.result.optJSONArray("projectScripts") ?: JSONArray()
+                    }
+                }
+                val out = JSONObject().apply {
+                    put("ok", true)
+                    put("saved_scripts", savedArr)
+                    put("active_scripts", activeArr)
+                    put("project_scripts", projectScriptsArr)
+                }
+                McpToolExecutionResult(
+                    isError = false,
+                    textPayload = out.toString(),
+                    summary = "${saved.size} saved, ${activeArr.length()} active"
+                )
+            }
+
+            "get" -> {
+                val scriptId = args.str("script_id")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("'script_id' is required for action='get'")
+                val saved = withContext(Dispatchers.IO) { scriptRepository.getScript(appContext, scriptId) }
+                val tpl = if (saved == null) ScriptingApiDocs.BUILTIN_TEMPLATES.firstOrNull { it.id == scriptId } else null
+                when {
+                    saved != null -> {
+                        val out = JSONObject().apply {
+                            put("ok", true)
+                            put("source", "saved")
+                            put("script_id", saved.id)
+                            put("name", saved.name)
+                            put("code", saved.code)
+                            put("auto_run_on_load", saved.autoRunOnLoad)
+                            put("updated_at_ms", saved.updatedAtMs)
+                        }
+                        McpToolExecutionResult(false, out.toString(), summary = "Loaded saved '${saved.id}'")
+                    }
+
+                    tpl != null -> {
+                        val out = JSONObject().apply {
+                            put("ok", true)
+                            put("source", "template")
+                            put("script_id", tpl.id)
+                            put("name", tpl.name)
+                            put("description", tpl.description)
+                            put("code", tpl.code)
+                        }
+                        McpToolExecutionResult(false, out.toString(), summary = "Loaded template '${tpl.id}'")
+                    }
+
+                    else -> McpToolExecutionResult(
+                        isError = true,
+                        textPayload = errorJson("Script '$scriptId' not found"),
+                        summary = "Not found"
+                    )
+                }
+            }
+
+            "save" -> {
+                val rawId = args.str("script_id")?.takeIf { it.isNotBlank() }
+                    ?: args.str("name")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("'script_id' (or 'name') is required for action='save'")
+                val code = args.str("code")
+                    ?: throw IllegalArgumentException("'code' is required for action='save'")
+                val name = args.str("name")?.takeIf { it.isNotBlank() } ?: rawId
+                val autoRun = args.bool("auto_run_on_load") ?: false
+                val entry = withContext(Dispatchers.IO) {
+                    scriptRepository.saveScript(appContext, rawId, name, code, autoRun)
+                }
+                if (commandBus.isEngineReady.value) {
+                    commandBus.dispatch(
+                        CommandProtocol.SCRIPT_SAVE_PROJECT,
+                        JSONObject().apply {
+                            put("scriptId", entry.id)
+                            put("name", entry.name)
+                            put("code", entry.code)
+                            put("autoRunOnLoad", entry.autoRunOnLoad)
+                        },
+                        timeoutMs = TOOL_TIMEOUT_MS
+                    )
+                }
+                val out = JSONObject().apply {
+                    put("ok", true)
+                    put("script_id", entry.id)
+                    put("name", entry.name)
+                    put("auto_run_on_load", entry.autoRunOnLoad)
+                    put("updated_at_ms", entry.updatedAtMs)
+                }
+                McpToolExecutionResult(false, out.toString(), summary = "Saved '${entry.id}.js'")
+            }
+
+            "delete" -> {
+                val scriptId = args.str("script_id")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("'script_id' is required for action='delete'")
+                val deleted = withContext(Dispatchers.IO) { scriptRepository.deleteScript(appContext, scriptId) }
+                if (commandBus.isEngineReady.value) {
+                    commandBus.dispatch(
+                        CommandProtocol.SCRIPT_DELETE_PROJECT,
+                        JSONObject().put("scriptId", scriptId),
+                        timeoutMs = TOOL_TIMEOUT_MS
+                    )
+                }
+                val out = JSONObject().apply {
+                    put("ok", true)
+                    put("script_id", scriptId)
+                    put("deleted", deleted)
+                }
+                McpToolExecutionResult(false, out.toString(), summary = if (deleted) "Deleted '$scriptId'" else "No saved file '$scriptId'")
+            }
+
+            "stop" -> {
+                val scriptId = args.str("script_id")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("'script_id' is required for action='stop'")
+                if (!commandBus.isEngineReady.value) {
+                    return McpToolExecutionResult(true, errorJson("3D Viewport engine is not ready"), summary = "Engine not ready")
+                }
+                val removeObjects = args.bool("remove_objects") ?: true
+                val res = commandBus.dispatch(
+                    CommandProtocol.SCRIPT_STOP,
+                    JSONObject().put("scriptId", scriptId).put("removeObjects", removeObjects),
+                    timeoutMs = TOOL_TIMEOUT_MS
+                )
+                if (!res.ok) {
+                    return McpToolExecutionResult(true, errorJson(res.error ?: "Failed to stop script"), summary = "Stop error")
+                }
+                val out = JSONObject().apply {
+                    put("ok", true)
+                    put("script_id", scriptId)
+                    put("removed_objects", res.result.optInt("removedObjects", 0))
+                    put("removed_emitters", res.result.optInt("removedEmitters", 0))
+                }
+                McpToolExecutionResult(false, out.toString(), summary = "Stopped '$scriptId'")
+            }
+
+            "stop_all" -> {
+                if (!commandBus.isEngineReady.value) {
+                    return McpToolExecutionResult(true, errorJson("3D Viewport engine is not ready"), summary = "Engine not ready")
+                }
+                val removeObjects = args.bool("remove_objects") ?: true
+                val res = commandBus.dispatch(
+                    CommandProtocol.SCRIPT_STOP_ALL,
+                    JSONObject().put("removeObjects", removeObjects),
+                    timeoutMs = TOOL_TIMEOUT_MS
+                )
+                if (!res.ok) {
+                    return McpToolExecutionResult(true, errorJson(res.error ?: "Failed to stop scripts"), summary = "StopAll error")
+                }
+                val out = JSONObject().apply {
+                    put("ok", true)
+                    put("stopped_count", res.result.optInt("stoppedCount", 0))
+                    put("removed_objects", res.result.optInt("removedObjects", 0))
+                    put("removed_emitters", res.result.optInt("removedEmitters", 0))
+                }
+                McpToolExecutionResult(false, out.toString(), summary = "Stopped ${out.optInt("stopped_count")} script(s)")
+            }
+
+            "run_saved" -> {
+                val scriptId = args.str("script_id")?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("'script_id' is required for action='run_saved'")
+                if (!commandBus.isEngineReady.value) {
+                    return McpToolExecutionResult(true, errorJson("3D Viewport engine is not ready"), summary = "Engine not ready")
+                }
+                val saved = withContext(Dispatchers.IO) { scriptRepository.getScript(appContext, scriptId) }
+                val tpl = if (saved == null) ScriptingApiDocs.BUILTIN_TEMPLATES.firstOrNull { it.id == scriptId } else null
+                val code = saved?.code ?: tpl?.code
+                    ?: return McpToolExecutionResult(true, errorJson("Saved script or template '$scriptId' not found"), summary = "Not found")
+                val name = saved?.name ?: tpl?.name ?: scriptId
+                val runArgs = JsonObject(
+                    mapOf(
+                        "code" to JsonPrimitive(code),
+                        "script_id" to JsonPrimitive(saved?.id ?: tpl?.id ?: scriptId),
+                        "name" to JsonPrimitive(name),
+                        "replace_previous" to JsonPrimitive(true),
+                        "save_to_project" to JsonPrimitive(saved != null),
+                        "auto_run_on_load" to JsonPrimitive(saved?.autoRunOnLoad ?: false)
+                    )
+                )
+                execRunScript(runArgs)
+            }
+
+            else -> throw IllegalArgumentException(
+                "Unsupported manage_scripts action '$action' (expected list, get, save, delete, stop, stop_all, run_saved, or list_templates)"
+            )
+        }
+    }
+
+    private fun execGetScriptingApiDocs(args: JsonObject): McpToolExecutionResult {
+        val includeTemplates = args.bool("include_templates") ?: true
+        val out = JSONObject().apply {
+            put("ok", true)
+            put("resource_uri", McpToolSchemas.SCRIPTING_DOCS_RESOURCE_URI)
+            put("markdown", ScriptingApiDocs.MARKDOWN)
+            put("particle_presets", JSONArray(VALID_PARTICLE_PRESETS.toList()))
+            if (includeTemplates) {
+                val arr = JSONArray()
+                ScriptingApiDocs.BUILTIN_TEMPLATES.forEach { tpl ->
+                    arr.put(JSONObject().apply {
+                        put("id", tpl.id)
+                        put("name", tpl.name)
+                        put("description", tpl.description)
+                        put("code", tpl.code)
+                    })
+                }
+                put("templates", arr)
+            }
+        }
+        return McpToolExecutionResult(
+            isError = false,
+            textPayload = out.toString(),
+            summary = "Scripting API docs (${ScriptingApiDocs.MARKDOWN.length} chars)"
+        )
+    }
+
+    // ==================== UNIFIED PHYSICS & 3D LIQUID MCP TOOLS ====================
+
+    private suspend fun execConfigurePhysicsWorld(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileConfigurePhysicsWorld(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Physics world configuration failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "Physics world: ${payload.optString("action", "configure")}")
+    }
+
+    private suspend fun execSetRigidBody(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileSetRigidBody(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Set rigid body failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "RigidBody ${payload.optString("objectId")}")
+    }
+
+    private suspend fun execAddPhysicsConstraint(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileAddPhysicsConstraint(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Physics constraint failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "Constraint ${payload.optString("type", "remove")}")
+    }
+
+    private suspend fun execApplyPhysicsForce(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileApplyPhysicsForce(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Apply physics force failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "Force ${payload.optString("mode")}")
+    }
+
+    private suspend fun execSetupClothSimulation(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileSetupClothSimulation(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Cloth setup failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "Cloth ${payload.optString("objectId")}")
+    }
+
+    private suspend fun execSetupLiquidSimulation(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileSetupLiquidSimulation(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = CSG_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Liquid simulation setup failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "Fluid ${payload.optString("action")}")
+    }
+
+    private suspend fun execBakePhysicsAndFluid(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compileBakePhysicsAndFluid(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = BAKE_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Physics/Fluid bake failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "Baked ${clean.optInt("baked_frames", 0)} frames")
+    }
+
+    private suspend fun execPhysicsQuery(args: JsonObject): McpToolExecutionResult {
+        val (cmd, payload) = compilePhysicsQuery(args)
+        val res = commandBus.dispatch(cmd, payload, timeoutMs = TOOL_TIMEOUT_MS)
+        if (!res.ok) {
+            return McpToolExecutionResult(true, errorJson(res.error ?: "Physics query failed"), summary = res.error ?: "Error")
+        }
+        val clean = sanitizeResultForMcp(res.result)
+        return McpToolExecutionResult(false, clean.toString(), summary = "Query ${payload.optString("queryType")}")
+    }
+
+    private fun sanitizeResultForMcp(result: JSONObject): JSONObject =
+        JSONObject(result.toString()).apply {
+            remove("state")
+            remove("undoEntry")
+            if (!has("ok")) put("ok", true)
+        }
+
     private suspend fun runOfflineTool(
         defaultErrSummary: String,
         block: suspend () -> McpToolExecutionResult
@@ -1182,6 +1705,15 @@ class McpToolExecutor(
         "merge_and_boolean_objects" -> listOf(compileMergeAndBooleanObjects(args))
         "cut_and_slice_mesh" -> compileCutAndSliceSteps(args)
         "separate_mesh" -> listOf(compileSeparateMesh(args))
+        "create_or_update_particle_emitter" -> listOf(compileParticleEmitterCommand(args))
+        "configure_physics_world" -> listOf(compileConfigurePhysicsWorld(args))
+        "set_rigid_body" -> listOf(compileSetRigidBody(args))
+        "add_physics_constraint" -> listOf(compileAddPhysicsConstraint(args))
+        "apply_physics_force" -> listOf(compileApplyPhysicsForce(args))
+        "setup_cloth_simulation" -> listOf(compileSetupClothSimulation(args))
+        "setup_liquid_simulation" -> listOf(compileSetupLiquidSimulation(args))
+        "configure_environment" -> listOf(compileConfigureEnvironmentCommand(args))
+        "apply_modifier" -> listOf(compileApplyModifierCommand(args))
         else -> throw IllegalArgumentException("Unsupported tool '$toolName' inside batch_build_commands (step $stepIdx)")
     }
 
@@ -1386,32 +1918,8 @@ class McpToolExecutor(
         return steps
     }
 
-    private fun compileSetMaterial(args: JsonObject): Pair<String, JSONObject> {
-        val payload = JSONObject().apply {
-            args.str("object_id")?.let { put("id", it) }
-            args.str("color_hex")?.let { put("baseColor", it) }
-            args.double("roughness")?.let { put("roughness", it.coerceIn(0.0, 1.0)) }
-            args.double("metallic")?.let { put("metallic", it.coerceIn(0.0, 1.0)) }
-            val emissiveHex = args.str("emissive")
-            if (emissiveHex != null) {
-                put("emissiveColor", emissiveHex)
-                val intensity = args.double("emissive_intensity")
-                    ?: if (emissiveHex.equals("#000000", ignoreCase = true)) 0.0 else 1.2
-                put("emissiveIntensity", intensity.coerceIn(0.0, 5.0))
-            } else {
-                args.double("emissive_intensity")?.let { put("emissiveIntensity", it.coerceIn(0.0, 5.0)) }
-            }
-            val opacity = args.double("opacity")
-            if (opacity != null) {
-                val clamped = opacity.coerceIn(0.05, 1.0)
-                put("opacity", clamped)
-                put("transparent", args.bool("transparent") ?: (clamped < 0.99))
-            } else {
-                args.bool("transparent")?.let { put("transparent", it) }
-            }
-        }
-        return CommandProtocol.MATERIAL_UPDATE to payload
-    }
+    private fun compileSetMaterial(args: JsonObject): Pair<String, JSONObject> =
+        compileSetMaterialCommand(args)
 
     private fun compileSetCamera(args: JsonObject): Pair<String, JSONObject> {
         val payload = JSONObject().apply {
@@ -1684,10 +2192,551 @@ class McpToolExecutor(
 
     companion object {
         private const val TOOL_TIMEOUT_MS = 12_000L
+        private const val SCRIPT_TIMEOUT_MS = 15_000L
         private const val CSG_TIMEOUT_MS = 25_000L
         private const val BATCH_TIMEOUT_MS = 30_000L
         private const val SCREENSHOT_TIMEOUT_MS = 15_000L
         private const val MULTIVIEW_TIMEOUT_MS = 25_000L
         private const val STORYBOARD_TIMEOUT_MS = 30_000L
+        private const val BAKE_TIMEOUT_MS = 35_000L
+
+        val VALID_PARTICLE_PRESETS = setOf(
+            "fire", "smoke", "sparks", "magic_aura", "explosion_burst", "snow_rain", "confetti", "custom"
+        )
+        val VALID_GRAVITY_PRESETS = setOf("earth", "moon", "zero_g")
+        val VALID_PHYSICS_WORLD_ACTIONS = setOf("configure", "play", "pause", "toggle", "reset", "step")
+        val VALID_BODY_TYPES = setOf("dynamic", "static", "kinematic")
+        val VALID_COLLIDER_SHAPES = setOf("auto", "box", "sphere", "cylinder", "capsule", "compound_box", "convex_hull", "trimesh")
+        val VALID_PHYSICS_MATERIALS = setOf("wood", "metal", "rubber_ball", "ice", "stone_concrete")
+        val VALID_CONSTRAINT_TYPES = setOf("hinge", "point_to_point", "spring", "lock")
+        val VALID_FORCE_MODES = setOf("apply_impulse", "apply_torque", "apply_force", "explosion_blast", "create_force_field")
+        val VALID_FORCE_FIELDS = setOf("wind", "vortex", "attractor")
+        val VALID_CLOTH_PIN_MODES = setOf("top_edge", "top_corners", "left_edge", "none", "custom")
+        val VALID_LIQUID_ACTIONS = setOf(
+            "create_domain", "add_inflow", "add_outflow", "add_geometry_volume", "make_liquid", "update_liquid",
+            "set_effector", "set_preset", "set_render_mode", "update_domain", "freeze_to_mesh", "quick_setup", "clear_particles"
+        )
+        val VALID_LIQUID_PRESETS = setOf("water", "honey_syrup", "molten_lava", "slime_gel", "milk_paint", "blood_oil")
+        val VALID_LIQUID_RENDER_MODES = setOf("smooth_surface", "metaball_droplets", "debug_particles")
+        val VALID_PHYSICS_QUERIES = setOf("diagnose", "raycast", "body_telemetry", "world_status")
+
+        fun compileConfigurePhysicsWorld(args: JsonObject): Pair<String, JSONObject> {
+            val action = (args["action"] as? JsonPrimitive)?.content?.lowercase()?.trim() ?: "configure"
+            if (action !in VALID_PHYSICS_WORLD_ACTIONS) {
+                throw IllegalArgumentException("Unsupported physics action '$action'. Valid: ${VALID_PHYSICS_WORLD_ACTIONS.joinToString()}")
+            }
+            val preset = (args["gravity_preset"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+            if (preset != null && preset !in VALID_GRAVITY_PRESETS) {
+                throw IllegalArgumentException("Unsupported gravity_preset '$preset'. Valid: ${VALID_GRAVITY_PRESETS.joinToString()}")
+            }
+            val payload = JSONObject().apply {
+                put("action", action)
+                if (preset != null) put("gravityPreset", preset)
+                parseVec3ArrayStatic(args["gravity"])?.let { put("gravity", it) }
+                (args["ground_plane"] as? JsonPrimitive)?.booleanOrNull?.let { put("groundPlane", it) }
+                (args["ground_y"] as? JsonPrimitive)?.doubleOrNull?.let { put("groundY", it) }
+                (args["solver_iterations"] as? JsonPrimitive)?.intOrNull?.let { put("solverIterations", it.coerceIn(5, 30)) }
+                (args["allow_sleep"] as? JsonPrimitive)?.booleanOrNull?.let { put("allowSleep", it) }
+                (args["show_debug_colliders"] as? JsonPrimitive)?.booleanOrNull?.let { put("showDebugColliders", it) }
+                (args["steps"] as? JsonPrimitive)?.intOrNull?.let { put("steps", it.coerceIn(1, 120)) }
+            }
+            return CommandProtocol.PHYSICS_CONFIGURE_WORLD to payload
+        }
+
+        fun compileSetRigidBody(args: JsonObject): Pair<String, JSONObject> {
+            val objectId = (args["object_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("'object_id' is required for set_rigid_body")
+            val bodyType = (args["body_type"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+            if (bodyType != null && bodyType !in VALID_BODY_TYPES) {
+                throw IllegalArgumentException("Unsupported body_type '$bodyType'. Valid: ${VALID_BODY_TYPES.joinToString()}")
+            }
+            val colliderShape = (args["collider_shape"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+            if (colliderShape != null && colliderShape !in VALID_COLLIDER_SHAPES) {
+                throw IllegalArgumentException("Unsupported collider_shape '$colliderShape'. Valid: ${VALID_COLLIDER_SHAPES.joinToString()}")
+            }
+            val matPreset = (args["material_preset"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+            if (matPreset != null && matPreset !in VALID_PHYSICS_MATERIALS) {
+                throw IllegalArgumentException("Unsupported material_preset '$matPreset'. Valid: ${VALID_PHYSICS_MATERIALS.joinToString()}")
+            }
+            val payload = JSONObject().apply {
+                put("objectId", objectId)
+                (args["enabled"] as? JsonPrimitive)?.booleanOrNull?.let { put("enabled", it) }
+                if (bodyType != null) put("bodyType", bodyType)
+                if (colliderShape != null) put("colliderShape", colliderShape)
+                if (matPreset != null) put("materialPreset", matPreset)
+                (args["mass"] as? JsonPrimitive)?.doubleOrNull?.let { put("mass", it.coerceIn(0.0, 10000.0)) }
+                (args["friction"] as? JsonPrimitive)?.doubleOrNull?.let { put("friction", it.coerceIn(0.0, 2.0)) }
+                (args["restitution"] as? JsonPrimitive)?.doubleOrNull?.let { put("restitution", it.coerceIn(0.0, 1.0)) }
+                (args["linear_damping"] as? JsonPrimitive)?.doubleOrNull?.let { put("linearDamping", it.coerceIn(0.0, 1.0)) }
+                (args["angular_damping"] as? JsonPrimitive)?.doubleOrNull?.let { put("angularDamping", it.coerceIn(0.0, 1.0)) }
+                (args["gravity_scale"] as? JsonPrimitive)?.doubleOrNull?.let { put("gravityScale", it.coerceIn(-4.0, 4.0)) }
+                (args["buoyancy"] as? JsonPrimitive)?.doubleOrNull?.let { put("buoyancy", it.coerceIn(0.0, 5.0)) }
+                (args["collision_layer"] as? JsonPrimitive)?.intOrNull?.let { put("collisionLayer", it.coerceIn(1, 8)) }
+                (args["collision_mask"] as? JsonPrimitive)?.intOrNull?.let { put("collisionMask", it.coerceIn(0, 255)) }
+                (args["is_trigger"] as? JsonPrimitive)?.booleanOrNull?.let { put("isTrigger", it) }
+                (args["linear_lock"] as? JsonArray)?.let { arr ->
+                    if (arr.size >= 3) {
+                        put("linearLock", JSONArray().apply {
+                            for (i in 0..2) put((arr[i] as? JsonPrimitive)?.booleanOrNull ?: false)
+                        })
+                    }
+                }
+                (args["angular_lock"] as? JsonArray)?.let { arr ->
+                    if (arr.size >= 3) {
+                        put("angularLock", JSONArray().apply {
+                            for (i in 0..2) put((arr[i] as? JsonPrimitive)?.booleanOrNull ?: false)
+                        })
+                    }
+                }
+            }
+            return CommandProtocol.PHYSICS_SET_RIGID_BODY to payload
+        }
+
+        fun compileAddPhysicsConstraint(args: JsonObject): Pair<String, JSONObject> {
+            val action = (args["action"] as? JsonPrimitive)?.content?.lowercase()?.trim() ?: "add"
+            if (action == "remove") {
+                val cid = (args["constraint_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("'constraint_id' is required for action='remove'")
+                return CommandProtocol.PHYSICS_REMOVE_CONSTRAINT to JSONObject().put("constraintId", cid)
+            }
+            val type = (args["type"] as? JsonPrimitive)?.content?.lowercase()?.trim() ?: "hinge"
+            if (type !in VALID_CONSTRAINT_TYPES) {
+                throw IllegalArgumentException("Unsupported constraint type '$type'. Valid: ${VALID_CONSTRAINT_TYPES.joinToString()}")
+            }
+            val bodyA = (args["body_a_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("'body_a_id' is required for add_physics_constraint")
+            val bodyB = (args["body_b_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("'body_b_id' is required for add_physics_constraint")
+            val payload = JSONObject().apply {
+                put("type", type)
+                put("bodyAId", bodyA)
+                put("bodyBId", bodyB)
+                parseVec3ArrayStatic(args["pivot_a"])?.let { put("pivotA", it) }
+                parseVec3ArrayStatic(args["pivot_b"])?.let { put("pivotB", it) }
+                parseVec3ArrayStatic(args["axis_a"])?.let { put("axisA", it) }
+                parseVec3ArrayStatic(args["axis_b"])?.let { put("axisB", it) }
+                (args["stiffness"] as? JsonPrimitive)?.doubleOrNull?.let { put("stiffness", it) }
+                (args["damping"] as? JsonPrimitive)?.doubleOrNull?.let { put("damping", it) }
+                (args["rest_length"] as? JsonPrimitive)?.doubleOrNull?.let { put("restLength", it) }
+                (args["break_force"] as? JsonPrimitive)?.doubleOrNull?.let { put("breakForce", it) }
+                (args["motor_speed"] as? JsonPrimitive)?.doubleOrNull?.let { put("motorSpeed", it) }
+                (args["motor_max_force"] as? JsonPrimitive)?.doubleOrNull?.let { put("motorMaxForce", it) }
+                put("collideConnected", (args["collide_connected"] as? JsonPrimitive)?.booleanOrNull ?: false)
+            }
+            return CommandProtocol.PHYSICS_ADD_CONSTRAINT to payload
+        }
+
+        fun compileApplyPhysicsForce(args: JsonObject): Pair<String, JSONObject> {
+            val mode = (args["mode"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+                ?: throw IllegalArgumentException("'mode' is required for apply_physics_force")
+            if (mode !in VALID_FORCE_MODES) {
+                throw IllegalArgumentException("Unsupported force mode '$mode'. Valid: ${VALID_FORCE_MODES.joinToString()}")
+            }
+            val payload = JSONObject().apply {
+                put("mode", mode)
+                if (mode in setOf("apply_impulse", "apply_torque", "apply_force")) {
+                    val objId = (args["object_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("'object_id' is required for mode='$mode'")
+                    put("objectId", objId)
+                }
+                if (mode == "create_force_field") {
+                    val ft = (args["field_type"] as? JsonPrimitive)?.content?.lowercase()?.trim() ?: "wind"
+                    if (ft !in VALID_FORCE_FIELDS) {
+                        throw IllegalArgumentException("Unsupported field_type '$ft'. Valid: ${VALID_FORCE_FIELDS.joinToString()}")
+                    }
+                    put("fieldType", ft)
+                    (args["name"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                }
+                parseVec3ArrayStatic(args["vector"])?.let { put("vector", it) }
+                parseVec3ArrayStatic(args["point"])?.let { put("point", it) }
+                parseVec3ArrayStatic(args["position"])?.let { put("position", it) }
+                parseVec3ArrayStatic(args["direction"])?.let { put("direction", it) }
+                (args["radius"] as? JsonPrimitive)?.doubleOrNull?.let { put("radius", it) }
+                (args["strength"] as? JsonPrimitive)?.doubleOrNull?.let { put("strength", it) }
+                (args["upward_lift"] as? JsonPrimitive)?.doubleOrNull?.let { put("upwardLift", it) }
+            }
+            return CommandProtocol.PHYSICS_APPLY_FORCE to payload
+        }
+
+        fun compileSetupClothSimulation(args: JsonObject): Pair<String, JSONObject> {
+            val objectId = (args["object_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("'object_id' is required for setup_cloth_simulation")
+            val pinMode = (args["pin_mode"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+            if (pinMode != null && pinMode !in VALID_CLOTH_PIN_MODES) {
+                throw IllegalArgumentException("Unsupported pin_mode '$pinMode'. Valid: ${VALID_CLOTH_PIN_MODES.joinToString()}")
+            }
+            val payload = JSONObject().apply {
+                put("objectId", objectId)
+                (args["enabled"] as? JsonPrimitive)?.booleanOrNull?.let { put("enabled", it) }
+                if (pinMode != null) put("pinMode", pinMode)
+                (args["segments_x"] as? JsonPrimitive)?.intOrNull?.let { put("segmentsX", it.coerceIn(12, 24)) }
+                (args["segments_y"] as? JsonPrimitive)?.intOrNull?.let { put("segmentsY", it.coerceIn(12, 24)) }
+                (args["stiffness"] as? JsonPrimitive)?.doubleOrNull?.let { put("stiffness", it.coerceIn(0.1, 1.0)) }
+                (args["damping"] as? JsonPrimitive)?.doubleOrNull?.let { put("damping", it.coerceIn(0.002, 0.25)) }
+                (args["wind_influence"] as? JsonPrimitive)?.doubleOrNull?.let { put("windInfluence", it.coerceIn(0.0, 4.0)) }
+                (args["gravity_scale"] as? JsonPrimitive)?.doubleOrNull?.let { put("gravityScale", it.coerceIn(-2.0, 4.0)) }
+                (args["floor_collision"] as? JsonPrimitive)?.booleanOrNull?.let { put("floorCollision", it) }
+                (args["floor_y"] as? JsonPrimitive)?.doubleOrNull?.let { put("floorY", it) }
+            }
+            return CommandProtocol.CLOTH_SETUP to payload
+        }
+
+        fun compileSetupLiquidSimulation(args: JsonObject): Pair<String, JSONObject> {
+            val action = (args["action"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+                ?: throw IllegalArgumentException("'action' is required for setup_liquid_simulation")
+            if (action !in VALID_LIQUID_ACTIONS) {
+                throw IllegalArgumentException("Unsupported liquid action '$action'. Valid: ${VALID_LIQUID_ACTIONS.joinToString()}")
+            }
+            val preset = (args["preset"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+            if (preset != null && preset !in VALID_LIQUID_PRESETS) {
+                throw IllegalArgumentException("Unsupported liquid preset '$preset'. Valid: ${VALID_LIQUID_PRESETS.joinToString()}")
+            }
+            val renderMode = (args["render_mode"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+            if (renderMode != null && renderMode !in VALID_LIQUID_RENDER_MODES) {
+                throw IllegalArgumentException("Unsupported render_mode '$renderMode'. Valid: ${VALID_LIQUID_RENDER_MODES.joinToString()}")
+            }
+            val objectId = (args["object_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+            if ((action == "add_geometry_volume" || action == "make_liquid" || action == "update_liquid" || action == "set_effector") && objectId == null) {
+                throw IllegalArgumentException("'object_id' is required for action='$action'")
+            }
+            val payload = JSONObject().apply {
+                put("action", action)
+                if (objectId != null) put("objectId", objectId)
+                (args["domain_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }?.let { put("domainId", it) }
+                (args["name"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                parseVec3Static(args["position"])?.let { put("position", it) }
+                parseVec3Static(args["scale"])?.let { put("scale", it) }
+                if (preset != null) put("preset", preset)
+                if (renderMode != null) put("renderMode", renderMode)
+                (args["max_particles"] as? JsonPrimitive)?.intOrNull?.let { put("maxParticles", it.coerceIn(50, 2000)) }
+                (args["viscosity"] as? JsonPrimitive)?.doubleOrNull?.let { put("viscosity", it.coerceIn(0.0, 1.0)) }
+                (args["surface_tension"] as? JsonPrimitive)?.doubleOrNull?.let { put("surfaceTension", it.coerceIn(0.0, 1.0)) }
+                (args["buoyancy_force"] as? JsonPrimitive)?.doubleOrNull?.let { put("buoyancyForce", it.coerceIn(0.0, 5.0)) }
+                (args["particle_radius"] as? JsonPrimitive)?.doubleOrNull?.let { put("particleRadius", it.coerceIn(0.04, 0.3)) }
+                (args["color"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { put("color", it) }
+                (args["flow_rate"] as? JsonPrimitive)?.doubleOrNull?.let { put("flowRate", it.coerceIn(1.0, 600.0)) }
+                parseVec3ArrayStatic(args["flow_velocity"])?.let { put("flowVelocity", it) }
+                (args["start_frame"] as? JsonPrimitive)?.intOrNull?.let { put("startFrame", it.coerceAtLeast(0)) }
+                (args["end_frame"] as? JsonPrimitive)?.intOrNull?.let { put("endFrame", it.coerceAtLeast(1)) }
+                (args["enabled"] as? JsonPrimitive)?.booleanOrNull?.let { put("enabled", it) }
+                (args["hollow_exact"] as? JsonPrimitive)?.booleanOrNull?.let { put("hollowExact", it) }
+                (args["surface_thickness"] as? JsonPrimitive)?.doubleOrNull?.let { put("surfaceThickness", it.coerceIn(0.01, 0.4)) }
+                (args["friction"] as? JsonPrimitive)?.doubleOrNull?.let { put("friction", it.coerceIn(0.0, 1.0)) }
+                (args["bounciness"] as? JsonPrimitive)?.doubleOrNull?.let { put("bounciness", it.coerceIn(0.0, 1.0)) }
+                (args["hide_source_mesh"] as? JsonPrimitive)?.booleanOrNull?.let { put("hideSourceMesh", it) }
+                (args["spacing"] as? JsonPrimitive)?.doubleOrNull?.let { put("spacing", it.coerceIn(0.05, 0.5)) }
+            }
+            return CommandProtocol.FLUID_SETUP to payload
+        }
+
+        fun compileBakePhysicsAndFluid(args: JsonObject): Pair<String, JSONObject> {
+            val startFrame = (args["start_frame"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
+            val endFrame = (args["end_frame"] as? JsonPrimitive)?.intOrNull?.coerceIn(startFrame + 1, startFrame + 300) ?: 90
+            val payload = JSONObject().apply {
+                put("startFrame", startFrame)
+                put("endFrame", endFrame)
+                (args["fps"] as? JsonPrimitive)?.intOrNull?.let { put("fps", it.coerceIn(12, 60)) }
+                (args["sample_step"] as? JsonPrimitive)?.intOrNull?.let { put("sampleStep", it.coerceIn(1, 10)) }
+                put("bakeRigidBodies", (args["bake_rigid_bodies"] as? JsonPrimitive)?.booleanOrNull ?: true)
+                put("bakeFluid", (args["bake_fluid"] as? JsonPrimitive)?.booleanOrNull ?: true)
+                put("resetBeforeBake", (args["reset_before_bake"] as? JsonPrimitive)?.booleanOrNull ?: false)
+            }
+            return CommandProtocol.PHYSICS_BAKE_AND_FLUID to payload
+        }
+
+        fun compilePhysicsQuery(args: JsonObject): Pair<String, JSONObject> {
+            val queryType = (args["query_type"] as? JsonPrimitive)?.content?.lowercase()?.trim() ?: "diagnose"
+            if (queryType !in VALID_PHYSICS_QUERIES) {
+                throw IllegalArgumentException("Unsupported query_type '$queryType'. Valid: ${VALID_PHYSICS_QUERIES.joinToString()}")
+            }
+            val payload = JSONObject().apply {
+                put("queryType", queryType)
+                if (queryType == "body_telemetry") {
+                    val objId = (args["object_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("'object_id' is required for query_type='body_telemetry'")
+                    put("objectId", objId)
+                }
+                if (queryType == "raycast") {
+                    val origin = parseVec3ArrayStatic(args["origin"])
+                        ?: throw IllegalArgumentException("'origin' [x,y,z] is required for query_type='raycast'")
+                    val dir = parseVec3ArrayStatic(args["direction"])
+                        ?: throw IllegalArgumentException("'direction' [x,y,z] is required for query_type='raycast'")
+                    put("origin", origin)
+                    put("direction", dir)
+                    (args["max_distance"] as? JsonPrimitive)?.doubleOrNull?.let { put("maxDistance", it.coerceIn(0.1, 1000.0)) }
+                }
+            }
+            return CommandProtocol.PHYSICS_QUERY to payload
+        }
+
+        private fun parseVec3ArrayStatic(el: JsonElement?): JSONArray? {
+            val obj = parseVec3Static(el) ?: return null
+            return JSONArray().put(obj.optDouble("x")).put(obj.optDouble("y")).put(obj.optDouble("z"))
+        }
+
+        fun compileParticleEmitterCommand(args: JsonObject): Pair<String, JSONObject> {
+            val action = (args["action"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+                ?: throw IllegalArgumentException("'action' is required ('create', 'update', 'trigger_burst', or 'delete')")
+            val emitterId = (args["emitter_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+
+            when (action) {
+                "create" -> {
+                    val preset = (args["preset"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+                    if (preset != null && preset !in VALID_PARTICLE_PRESETS) {
+                        throw IllegalArgumentException("Unsupported particle preset '$preset'. Valid: ${VALID_PARTICLE_PRESETS.joinToString()}")
+                    }
+                    val payload = JSONObject().apply {
+                        if (preset != null) put("preset", preset) else put("preset", "fire")
+                        (args["name"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                        (args["parent_id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { put("parentId", it) }
+                        parseVec3Static(args["position"])?.let { put("position", it) }
+                        (args["config"] as? JsonObject)?.let { cfgObj ->
+                            val normalized = normalizeParticleConfigJson(cfgObj)
+                            put("config", normalized)
+                        }
+                    }
+                    return CommandProtocol.PARTICLE_CREATE to payload
+                }
+
+                "update" -> {
+                    val id = emitterId
+                        ?: throw IllegalArgumentException("'emitter_id' is required for action='update'")
+                    val preset = (args["preset"] as? JsonPrimitive)?.content?.lowercase()?.trim()
+                    if (preset != null && preset !in VALID_PARTICLE_PRESETS) {
+                        throw IllegalArgumentException("Unsupported particle preset '$preset'")
+                    }
+                    val payload = JSONObject().apply {
+                        put("emitterId", id)
+                        if (preset != null) put("preset", preset)
+                        (args["name"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                        if (args.containsKey("parent_id")) {
+                            val p = (args["parent_id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                            put("parentId", p ?: JSONObject.NULL)
+                        }
+                        parseVec3Static(args["position"])?.let { put("position", it) }
+                        (args["config"] as? JsonObject)?.let { cfgObj ->
+                            put("config", normalizeParticleConfigJson(cfgObj))
+                        }
+                    }
+                    return CommandProtocol.PARTICLE_UPDATE to payload
+                }
+
+                "trigger_burst" -> {
+                    val id = emitterId
+                        ?: throw IllegalArgumentException("'emitter_id' is required for action='trigger_burst'")
+                    val payload = JSONObject().apply {
+                        put("emitterId", id)
+                        (args["burst_count"] as? JsonPrimitive)?.intOrNull?.let {
+                            put("count", it.coerceIn(1, 2000))
+                        }
+                    }
+                    return CommandProtocol.PARTICLE_TRIGGER_BURST to payload
+                }
+
+                "delete" -> {
+                    val id = emitterId
+                        ?: throw IllegalArgumentException("'emitter_id' is required for action='delete'")
+                    return CommandProtocol.PARTICLE_DELETE to JSONObject().put("emitterId", id)
+                }
+
+                else -> throw IllegalArgumentException(
+                    "Unsupported particle action '$action' (expected create, update, trigger_burst, or delete)"
+                )
+            }
+        }
+
+        fun compileSetMaterialCommand(args: JsonObject): Pair<String, JSONObject> {
+            fun strArg(key: String): String? =
+                (args[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+            fun dblArg(key: String): Double? =
+                (args[key] as? JsonPrimitive)?.doubleOrNull
+            fun boolArg(key: String): Boolean? =
+                (args[key] as? JsonPrimitive)?.booleanOrNull
+
+            val payload = JSONObject().apply {
+                strArg("object_id")?.let { put("id", it) }
+                (args["object_ids"] as? JsonArray)?.let { arr ->
+                    val ids = arr.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotBlank() } }
+                    if (ids.isNotEmpty()) put("ids", JSONArray(ids))
+                }
+                strArg("preset")?.let { put("preset", it.lowercase()) }
+                (strArg("color_tint") ?: strArg("color_hex"))?.let { put("baseColor", it) }
+                dblArg("roughness")?.let { put("roughness", it.coerceIn(0.0, 1.0)) }
+                (dblArg("metallic") ?: dblArg("metalness"))?.let { put("metallic", it.coerceIn(0.0, 1.0)) }
+
+                val emissiveHex = strArg("emissive") ?: strArg("emissive_color")
+                if (emissiveHex != null) {
+                    put("emissiveColor", emissiveHex)
+                    val intensity = dblArg("emissive_intensity")
+                        ?: if (emissiveHex.equals("#000000", ignoreCase = true)) 0.0 else 1.2
+                    put("emissiveIntensity", intensity.coerceIn(0.0, 10.0))
+                } else {
+                    dblArg("emissive_intensity")?.let { put("emissiveIntensity", it.coerceIn(0.0, 10.0)) }
+                }
+
+                val opacity = dblArg("opacity")
+                if (opacity != null) {
+                    val clamped = opacity.coerceIn(0.05, 1.0)
+                    put("opacity", clamped)
+                    put("transparent", boolArg("transparent") ?: (clamped < 0.99))
+                } else {
+                    boolArg("transparent")?.let { put("transparent", it) }
+                }
+
+                // Physical glass / clearcoat / sheen / iridescence / texture tiling
+                dblArg("transmission")?.let { put("transmission", it.coerceIn(0.0, 1.0)) }
+                dblArg("ior")?.let { put("ior", it.coerceIn(1.0, 2.5)) }
+                dblArg("thickness")?.let { put("thickness", it.coerceIn(0.0, 5.0)) }
+                strArg("attenuation_color")?.let { put("attenuationColor", it) }
+                dblArg("attenuation_distance")?.let { put("attenuationDistance", it.coerceIn(0.05, 100.0)) }
+                dblArg("clearcoat")?.let { put("clearcoat", it.coerceIn(0.0, 1.0)) }
+                dblArg("clearcoat_roughness")?.let { put("clearcoatRoughness", it.coerceIn(0.0, 1.0)) }
+                dblArg("sheen")?.let { put("sheen", it.coerceIn(0.0, 1.0)) }
+                dblArg("sheen_roughness")?.let { put("sheenRoughness", it.coerceIn(0.0, 1.0)) }
+                strArg("sheen_color")?.let { put("sheenColor", it) }
+                dblArg("iridescence")?.let { put("iridescence", it.coerceIn(0.0, 1.0)) }
+                dblArg("iridescence_ior")?.let { put("iridescenceIOR", it.coerceIn(1.0, 2.5)) }
+                dblArg("env_map_intensity")?.let { put("envMapIntensity", it.coerceIn(0.0, 3.0)) }
+                boolArg("double_sided")?.let { put("doubleSided", it) }
+                dblArg("bump_scale")?.let { put("bumpScale", it.coerceIn(0.0, 0.5)) }
+
+                (args["uv_repeat"] as? JsonArray)?.let { uvArr ->
+                    if (uvArr.size >= 2) {
+                        val u = (uvArr[0] as? JsonPrimitive)?.doubleOrNull?.coerceIn(0.1, 32.0) ?: 1.0
+                        val v = (uvArr[1] as? JsonPrimitive)?.doubleOrNull?.coerceIn(0.1, 32.0) ?: 1.0
+                        put("uvRepeat", JSONArray().put(u).put(v))
+                    }
+                }
+            }
+            return CommandProtocol.MATERIAL_UPDATE to payload
+        }
+
+        fun compileConfigureEnvironmentCommand(args: JsonObject): Pair<String, JSONObject> {
+            val validEnvPresets = setOf("studio_softbox", "bright_day", "dark_rim", "neon_cyber")
+            val preset = (args["preset"] as? JsonPrimitive)?.content?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            if (preset != null && preset !in validEnvPresets) {
+                throw IllegalArgumentException(
+                    "Unsupported environment preset '$preset'. Valid: ${validEnvPresets.joinToString()}"
+                )
+            }
+            val payload = JSONObject().apply {
+                if (preset != null) put("preset", preset)
+                (args["env_intensity"] as? JsonPrimitive)?.doubleOrNull?.let {
+                    put("envIntensity", it.coerceIn(0.0, 3.0))
+                }
+                (args["studio_light_enabled"] as? JsonPrimitive)?.booleanOrNull?.let {
+                    put("studioLightEnabled", it)
+                }
+                (args["studio_light_intensity"] as? JsonPrimitive)?.doubleOrNull?.let {
+                    put("studioLightIntensity", it.coerceIn(0.0, 2.5))
+                }
+            }
+            return CommandProtocol.ENVIRONMENT_CONFIGURE to payload
+        }
+
+        fun compileApplyModifierCommand(args: JsonObject): Pair<String, JSONObject> {
+            val modifier = (args["modifier"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+                ?: throw IllegalArgumentException("'modifier' is required ('solidify' or 'subdivide')")
+            require(modifier == "solidify" || modifier == "subdivide") {
+                "Unsupported modifier '$modifier' (expected 'solidify' or 'subdivide')"
+            }
+            val payload = JSONObject().apply {
+                (args["object_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }?.let {
+                    put("objectId", it)
+                }
+                put("modifier", modifier)
+                (args["thickness"] as? JsonPrimitive)?.doubleOrNull?.let {
+                    put("thickness", it.coerceIn(0.002, 5.0))
+                }
+                (args["offset"] as? JsonPrimitive)?.doubleOrNull?.let {
+                    put("offset", it.coerceIn(-1.0, 1.0))
+                }
+                (args["fill_rim"] as? JsonPrimitive)?.booleanOrNull?.let {
+                    put("fillRim", it)
+                }
+            }
+            return CommandProtocol.MESH_APPLY_MODIFIER to payload
+        }
+
+        fun parseImportModelArgs(args: JsonObject): ParsedImportModelArgs =
+            McpModelImportHelper.parseArgs(args)
+
+        fun compileRunScriptCommand(args: JsonObject): Pair<String, JSONObject> {
+            val code = (args["code"] as? JsonPrimitive)?.content
+                ?: throw IllegalArgumentException("'code' is required for run_script")
+            require(code.isNotBlank()) { "'code' must not be blank" }
+            val scriptId = (args["script_id"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                ?: "mcp_temp_script"
+            val name = (args["name"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                ?: scriptId
+            val replacePrevious = (args["replace_previous"] as? JsonPrimitive)?.booleanOrNull ?: true
+            val saveToProject = (args["save_to_project"] as? JsonPrimitive)?.booleanOrNull ?: false
+            val autoRunOnLoad = (args["auto_run_on_load"] as? JsonPrimitive)?.booleanOrNull ?: false
+
+            val payload = JSONObject().apply {
+                put("code", code)
+                put("scriptId", scriptId)
+                put("name", name)
+                put("replacePrevious", replacePrevious)
+                put("saveToProject", saveToProject)
+                put("autoRunOnLoad", autoRunOnLoad)
+            }
+            return CommandProtocol.SCRIPT_RUN to payload
+        }
+
+        private fun normalizeParticleConfigJson(cfgObj: JsonObject): JSONObject {
+            val raw = toOrgJsonObjectStatic(cfgObj)
+            // Normalize snake_case aliases & enforce safe GPU maxParticles cap (1..2000)
+            if (raw.has("max_particles") && !raw.has("maxParticles")) {
+                raw.put("maxParticles", raw.optInt("max_particles"))
+            }
+            if (raw.has("maxParticles")) {
+                raw.put("maxParticles", raw.optInt("maxParticles", 300).coerceIn(1, 2000))
+            }
+            if (raw.has("burst_count") && !raw.has("burstCount")) {
+                raw.put("burstCount", raw.optInt("burst_count").coerceIn(1, 2000))
+            }
+            return raw
+        }
+
+        private fun parseVec3Static(el: JsonElement?): JSONObject? {
+            if (el == null || el is JsonNull) return null
+            return when (el) {
+                is JsonArray -> {
+                    if (el.size < 3) return null
+                    val x = (el[0] as? JsonPrimitive)?.doubleOrNull ?: return null
+                    val y = (el[1] as? JsonPrimitive)?.doubleOrNull ?: return null
+                    val z = (el[2] as? JsonPrimitive)?.doubleOrNull ?: return null
+                    JSONObject().put("x", x).put("y", y).put("z", z)
+                }
+
+                is JsonObject -> {
+                    val x = (el["x"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+                    val y = (el["y"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+                    val z = (el["z"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+                    JSONObject().put("x", x).put("y", y).put("z", z)
+                }
+
+                else -> null
+            }
+        }
+
+        private fun toOrgJsonObjectStatic(obj: JsonObject): JSONObject {
+            val out = JSONObject()
+            for ((k, v) in obj) {
+                out.put(k, toOrgJsonValueStatic(v))
+            }
+            return out
+        }
+
+        private fun toOrgJsonValueStatic(el: JsonElement): Any = when (el) {
+            is JsonNull -> JSONObject.NULL
+            is JsonObject -> toOrgJsonObjectStatic(el)
+            is JsonArray -> JSONArray().apply { el.forEach { put(toOrgJsonValueStatic(it)) } }
+            is JsonPrimitive -> {
+                if (el.isString) el.content
+                else el.booleanOrNull ?: el.intOrNull ?: el.doubleOrNull ?: el.content
+            }
+        }
     }
 }

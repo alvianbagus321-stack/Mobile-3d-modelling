@@ -88,6 +88,16 @@ export function defaultSpawnHeight(type) {
       return 3.5;
     case 'point_light':
       return 2.4;
+    case 'particle_emitter':
+      return 0.4;
+    case 'fluid_domain':
+      return 1.8;
+    case 'fluid_inflow':
+      return 2.6;
+    case 'fluid_outflow':
+      return 0.25;
+    case 'force_field':
+      return 1.5;
     case 'imported':
     case 'group':
     case 'joint':
@@ -123,6 +133,16 @@ export function baseDisplayName(type) {
       return 'Group';
     case 'joint':
       return 'Joint';
+    case 'particle_emitter':
+      return 'Particle Emitter';
+    case 'fluid_domain':
+      return 'Fluid Domain';
+    case 'fluid_inflow':
+      return 'Fluid Inflow';
+    case 'fluid_outflow':
+      return 'Fluid Outflow';
+    case 'force_field':
+      return 'Force Field';
     default:
       return 'Object';
   }

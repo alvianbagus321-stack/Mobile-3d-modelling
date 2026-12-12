@@ -21,7 +21,7 @@ object McpToolCatalog {
         McpToolDescriptor("transform_object", CommandProtocol.OBJECT_SET_TRANSFORM, "Move, rotate, or scale object (absolute or relative)"),
         McpToolDescriptor("manage_object", CommandProtocol.OBJECT_DUPLICATE, "Duplicate, delete, rename, toggle visibility, or reparent"),
         McpToolDescriptor("edit_mesh", CommandProtocol.EDIT_EXTRUDE, "Select faces/indices, extrude, inset, subdivide, transform, smooth"),
-        McpToolDescriptor("set_material", CommandProtocol.MATERIAL_UPDATE, "Configure PBR color_hex, roughness, metallic, emissive, opacity"),
+        McpToolDescriptor("set_material", CommandProtocol.MATERIAL_UPDATE, "Apply 34+ presets or configure physical glass (transmission/IOR/clearcoat/sheen/iridescence), UV tiling, bump & PBR"),
         McpToolDescriptor("batch_build_commands", CommandProtocol.SCENE_BATCH_EXECUTE, "Run atomic multi-step model builds as 1 Undo step"),
         McpToolDescriptor("set_camera", CommandProtocol.CAMERA_SET_CUSTOM, "Presets, focus_object_ids, relative orbit/pan, projection & FOV"),
         McpToolDescriptor("get_camera_state", CommandProtocol.CAMERA_GET_STATE, "Inspect camera pose, FOV, viewport size, and visible_object_ids"),
@@ -48,7 +48,23 @@ object McpToolCatalog {
         McpToolDescriptor("export_asset", CommandProtocol.IO_EXPORT_GLB, "Self-service export (glb/gltf/obj/stl/pblend/png_render/mp4_animation) with SHA-256 & HTTP download URL"),
         McpToolDescriptor("list_exported_files", "exports.list", "List available AI-ready exported files with live tunnel/LAN download URLs"),
         McpToolDescriptor("download_exported_file", "exports.download", "Download exported binary file in verified Base64 chunks over MCP (up to 1MB/chunk)"),
-        McpToolDescriptor("delete_exported_file", "exports.delete", "Delete one or all managed exported files to reclaim phone storage")
+        McpToolDescriptor("delete_exported_file", "exports.delete", "Delete one or all managed exported files to reclaim phone storage"),
+        McpToolDescriptor("create_or_update_particle_emitter", CommandProtocol.PARTICLE_CREATE, "Create, update, trigger burst, or delete a first-class GPU ParticleEmitter (7 presets + custom)"),
+        McpToolDescriptor("run_script", CommandProtocol.SCRIPT_RUN, "Execute isolated JS script with studio SDK (Three.js, particles, onUpdate) & auto-cleanup"),
+        McpToolDescriptor("manage_scripts", CommandProtocol.SCRIPT_LIST_ACTIVE, "List, save, load, delete, stop/stop_all, run saved scripts, or inspect built-in templates"),
+        McpToolDescriptor("get_scripting_api_docs", "docs.scripting_api", "Read Markdown reference for studio JS SDK, Physics, 3D Fluid, ParticleEmitter & templates"),
+        McpToolDescriptor("configure_physics_world", CommandProtocol.PHYSICS_CONFIGURE_WORLD, "Play/pause/step/reset physics & fluid world, set gravity, ground plane, solver & debug colliders"),
+        McpToolDescriptor("set_rigid_body", CommandProtocol.PHYSICS_SET_RIGID_BODY, "Configure Rigid Body (dynamic/static/kinematic), collider shape, material preset, buoyancy & locks"),
+        McpToolDescriptor("add_physics_constraint", CommandProtocol.PHYSICS_ADD_CONSTRAINT, "Add or remove hinge, point_to_point, spring, or breakable lock joint between two Rigid Bodies"),
+        McpToolDescriptor("apply_physics_force", CommandProtocol.PHYSICS_APPLY_FORCE, "Apply impulse, torque, unified explosion_blast (Rigid+Cloth+Fluid), or spawn Wind/Vortex/Attractor field"),
+        McpToolDescriptor("setup_cloth_simulation", CommandProtocol.CLOTH_SETUP, "Enable real-time Verlet Cloth on a mesh with pin modes, stiffness, wind & rigid body collision"),
+        McpToolDescriptor("setup_liquid_simulation", CommandProtocol.FLUID_SETUP, "Real 3D PBF Liquid + Marching Cubes (domain, inflow, outflow, liquid volume, hollow effector, presets, freeze_to_mesh)"),
+        McpToolDescriptor("bake_physics_and_fluid", CommandProtocol.PHYSICS_BAKE_AND_FLUID, "Deterministically bake Rigid Body keyframes & 3D Fluid frame cache to Timeline for storyboard/MP4/GLB"),
+        McpToolDescriptor("physics_query", CommandProtocol.PHYSICS_QUERY, "Run anti-bug physics diagnostics, 3D raycast, body velocity/NaN telemetry, or world status"),
+        McpToolDescriptor("list_material_presets", CommandProtocol.MATERIAL_LIST_PRESETS, "List all 34 built-in offline procedural PBR, physical glass, and animated GLSL shader material presets"),
+        McpToolDescriptor("configure_environment", CommandProtocol.ENVIRONMENT_CONFIGURE, "Switch offline PMREM studio environment (studio_softbox/bright_day/dark_rim/neon_cyber) & reflection intensity"),
+        McpToolDescriptor("apply_modifier", CommandProtocol.MESH_APPLY_MODIFIER, "Apply geometry modifier (solidify shell with wall thickness & rim fill, or subdivide) to a mesh"),
+        McpToolDescriptor("import_model", CommandProtocol.IO_IMPORT_NATIVE_MODEL, "Import 3D model (GLB/glTF/OBJ+MTL/STL/FBX/PLY/DAE/ZIP) from local_path, url, or base64 with auto-sanitization & ImportReport")
     )
 
     fun buildCombinedTools(activeModTools: List<ModMcpToolSchema>): List<McpToolDescriptor> {

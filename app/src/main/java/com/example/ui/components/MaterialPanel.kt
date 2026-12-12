@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.EnvironmentState
 import com.example.data.MaterialPbr
 import com.example.data.SceneObject
 import com.example.data.ShadingMode
@@ -71,9 +72,8 @@ import com.example.ui.theme.ViewportDark
 import java.util.Locale
 
 private val BASE_COLOR_SWATCHES = listOf(
-    "#8FA3B8", "#E08A4B", "#D94B4B", "#5A9BD4",
-    "#5FB88A", "#B87ED6", "#E2C044", "#F1F5F9",
-    "#334155", "#1E293B"
+    "#FFFFFF", "#8FA3B8", "#E08A4B", "#D94B4B", "#5A9BD4",
+    "#5FB88A", "#B87ED6", "#E2C044", "#334155", "#1E293B"
 )
 
 private val EMISSIVE_SWATCHES = listOf(
@@ -81,26 +81,18 @@ private val EMISSIVE_SWATCHES = listOf(
     "#F43F5E", "#A855F7", "#FACC15", "#FFFFFF"
 )
 
-private data class PbrPreset(
-    val label: String,
-    val material: MaterialPbr
-)
-
-private val PBR_PRESETS = listOf(
-    PbrPreset("Matte Clay", MaterialPbr("#C4B7A6", roughness = 0.85f, metallic = 0.0f)),
-    PbrPreset("Chrome", MaterialPbr("#E2E8F0", roughness = 0.12f, metallic = 0.96f)),
-    PbrPreset("Gold", MaterialPbr("#E6B84C", roughness = 0.22f, metallic = 0.92f)),
-    PbrPreset("Glass", MaterialPbr("#93C5FD", roughness = 0.06f, metallic = 0.05f, opacity = 0.35f, transparent = true)),
-    PbrPreset("Neon Cyan", MaterialPbr("#0EA5E9", roughness = 0.25f, metallic = 0.1f, emissiveColor = "#22D3EE", emissiveIntensity = 1.8f))
-)
-
 @Composable
 fun MaterialPanel(
     activeObject: SceneObject?,
+    selectedMeshCount: Int = 1,
     shadingMode: ShadingMode,
+    environment: EnvironmentState = EnvironmentState(),
     modMaterialPresets: List<ModMaterialPreset> = emptyList(),
     onUpdateMaterial: (String, MaterialPbr) -> Unit,
+    onApplyBuiltInMaterialPreset: (String) -> Unit = {},
     onApplyModMaterialPreset: (String, String) -> Unit = { _, _ -> },
+    onConfigureEnvironment: (String?, Float?) -> Unit = { _, _ -> },
+    onApplySolidifyModifier: (String, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     onSwitchToMaterialPreview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -136,6 +128,8 @@ fun MaterialPanel(
     var metallic by remember(activeObject.id, mat.metallic) { mutableFloatStateOf(mat.metallic) }
     var emissiveIntensity by remember(activeObject.id, mat.emissiveIntensity) { mutableFloatStateOf(mat.emissiveIntensity) }
     var opacity by remember(activeObject.id, mat.opacity) { mutableFloatStateOf(mat.opacity) }
+    var uvRepeat by remember(activeObject.id, mat.uvRepeatU) { mutableFloatStateOf(mat.uvRepeatU) }
+    var bumpScale by remember(activeObject.id, mat.bumpScale) { mutableFloatStateOf(mat.bumpScale) }
 
     Column(
         modifier = modifier
@@ -189,34 +183,14 @@ fun MaterialPanel(
             }
         }
 
-        // Quick PBR Presets
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            PBR_PRESETS.forEach { preset ->
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onUpdateMaterial(activeObject.id, preset.material) }
-                        .testTag("pbr_preset_${preset.label}"),
-                    color = SurfaceElevated,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, BorderHairline)
-                ) {
-                    Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextPrimary,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                    )
-                }
-            }
-        }
+        // Unified 34-Preset Offline Material Browser (Search + Categories + 2-column Grid)
+        MaterialPresetBrowserSection(
+            activePresetId = mat.presetId,
+            selectedMeshCount = selectedMeshCount,
+            onApplyPreset = onApplyBuiltInMaterialPreset
+        )
 
-        // Mod-registered Shaders & Procedural Materials (e.g., More Materials Pack)
+        // Bonus Mod-registered Shaders (e.g., Ocean Water)
         if (modMaterialPresets.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
@@ -225,12 +199,12 @@ fun MaterialPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Mod Shaders & Procedural Library",
+                        text = "Mod Shaders",
                         style = MaterialTheme.typography.labelMedium,
                         color = StudioCyan
                     )
                     Text(
-                        text = "${modMaterialPresets.size} presets",
+                        text = "${modMaterialPresets.size} extra",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted
                     )
@@ -276,9 +250,17 @@ fun MaterialPanel(
             }
         }
 
-        // Base Color Picker (Hue slider + Swatches + Hex input)
+        // Studio Environment Presets (PMREM) + 1-Click Solidify Shell
+        StudioEnvironmentAndSolidifyCard(
+            environment = environment,
+            objectId = activeObject.id,
+            onConfigureEnvironment = onConfigureEnvironment,
+            onApplySolidify = onApplySolidifyModifier
+        )
+
+        // Base Color / Tint Picker + Texture Tiling & Bump Strength
         ColorPickerSection(
-            title = "Base Color",
+            title = "Color Tint / Base Color",
             hexColor = mat.baseColor,
             swatches = BASE_COLOR_SWATCHES,
             showHueBar = true,
@@ -288,7 +270,31 @@ fun MaterialPanel(
             }
         )
 
-        // Roughness Slider (0.0 - 1.0)
+        PbrSliderRow(
+            label = "Texture Tiling / Scale",
+            value = uvRepeat,
+            range = 0.25f..12f,
+            accent = StudioCyan,
+            testTag = "mat_uv_repeat_slider",
+            onValueChange = { uvRepeat = it },
+            onCommit = {
+                onUpdateMaterial(activeObject.id, mat.copy(uvRepeatU = uvRepeat, uvRepeatV = uvRepeat))
+            }
+        )
+
+        PbrSliderRow(
+            label = "Bump Strength",
+            value = bumpScale,
+            range = 0f..0.25f,
+            accent = BlenderOrange,
+            testTag = "mat_bump_scale_slider",
+            onValueChange = { bumpScale = it },
+            onCommit = {
+                onUpdateMaterial(activeObject.id, mat.copy(bumpScale = bumpScale))
+            }
+        )
+
+        // Core PBR Roughness & Metallic
         PbrSliderRow(
             label = "Roughness",
             value = roughness,
@@ -301,7 +307,6 @@ fun MaterialPanel(
             }
         )
 
-        // Metallic Slider (0.0 - 1.0)
         PbrSliderRow(
             label = "Metallic",
             value = metallic,
@@ -312,6 +317,13 @@ fun MaterialPanel(
             onCommit = {
                 onUpdateMaterial(activeObject.id, mat.copy(metallic = metallic))
             }
+        )
+
+        // Expandable Glass & Physical (Transmission / IOR / Clearcoat / Sheen / Iridescence)
+        PhysicalGlassAndCoatSection(
+            objectId = activeObject.id,
+            mat = mat,
+            onUpdateMaterial = onUpdateMaterial
         )
 
         // Emissive Color + Emissive Intensity

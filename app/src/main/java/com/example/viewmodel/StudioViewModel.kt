@@ -44,6 +44,14 @@ import com.example.mods.ModMaterialPreset
 import com.example.mods.ModRepository
 import com.example.mods.PerformanceMetrics
 import com.example.mods.SimulationState
+import com.example.data.ActiveScriptStatus
+import com.example.data.ParticleEmitterConfig
+import com.example.data.ScriptLogEntry
+import com.example.scripting.SavedScriptEntry
+import com.example.scripting.ScriptRepository
+import com.example.scripting.ScriptingApiDocs
+import com.example.importer.ImportOptions
+import com.example.importer.ImportReport
 import com.example.service.FileOperationResult
 import com.example.service.McpServerService
 import com.example.service.ProjectFileService
@@ -66,9 +74,52 @@ enum class InspectorTab {
     OUTLINER,
     PROPERTIES,
     MATERIAL,
+    PARTICLE,
+    PHYSICS,
     VFX_ANIM,
     MOD_TOOLS,
     MODS
+}
+
+enum class StudioMainTab {
+    SCENE,
+    INSPECT,
+    FX,
+    SCRIPT,
+    MCP
+}
+
+enum class InspectSubTab {
+    TRANSFORM,
+    MATERIAL,
+    MODIFIER,
+    PHYSICS,
+    PARTICLE
+}
+
+enum class FxSubTab {
+    VFX,
+    PARTICLES,
+    LIQUID,
+    MODS
+}
+
+data class ScriptEditorUiState(
+    val isOpen: Boolean = false,
+    val isFullscreen: Boolean = false,
+    val scriptId: String = "campfire_sparks",
+    val scriptName: String = "Campfire & Sparks",
+    val code: String = ScriptingApiDocs.BUILTIN_TEMPLATES.first().code,
+    val replacePrevious: Boolean = true,
+    val autoRunOnLoad: Boolean = false,
+    val isExecuting: Boolean = false,
+    val lastExecutionMs: Double? = null,
+    val lastError: String? = null,
+    val activeScripts: List<ActiveScriptStatus> = emptyList(),
+    val consoleLogs: List<ScriptLogEntry> = emptyList(),
+    val savedScripts: List<SavedScriptEntry> = emptyList()
+) {
+    val hasRunningLoop: Boolean get() = activeScripts.any { it.running }
 }
 
 enum class EditOpBarMode {
@@ -80,6 +131,12 @@ enum class EditOpBarMode {
     MERGE_BY_DISTANCE
 }
 
+data class ModelImportProgress(
+    val active: Boolean = false,
+    val progress: Float = 0f,
+    val stage: String = ""
+)
+
 data class StudioUiState(
     val scene: SceneSnapshot = SceneSnapshot(),
     val isEngineReady: Boolean = false,
@@ -89,11 +146,17 @@ data class StudioUiState(
     val undoCount: Int = 0,
     val redoCount: Int = 0,
     val isDrawerExpanded: Boolean = false,
-    val isTimelineExpanded: Boolean = true,
+    val isTimelineExpanded: Boolean = false,
+    val activeMainTab: StudioMainTab? = null,
+    val inspectSubTab: InspectSubTab = InspectSubTab.TRANSFORM,
+    val fxSubTab: FxSubTab = FxSubTab.VFX,
+    val isZenMode: Boolean = false,
+    val portraitSheetFraction: Float = 0.44f,
     val activeInspectorTab: InspectorTab = InspectorTab.OUTLINER,
     val activeEditOpBar: EditOpBarMode = EditOpBarMode.NONE,
     val showSliceBar: Boolean = false,
     val showAddPrimitiveSheet: Boolean = false,
+    val showCustomParticleDialog: Boolean = false,
     val showFileSheet: Boolean = false,
     val showMcpDialog: Boolean = false,
     val renameTarget: SceneObject? = null,
@@ -111,7 +174,15 @@ data class StudioUiState(
     val videoExportProgress: VideoExportProgress = VideoExportProgress(),
     val showPerfHud: Boolean = false,
     val recentCommands: List<CommandAuditEntry> = emptyList(),
-    val statusNotice: String? = null
+    val statusNotice: String? = null,
+    val scriptEditor: ScriptEditorUiState = ScriptEditorUiState(),
+    val isPhysicsBaking: Boolean = false,
+    val physicsDiagnosticsReport: String? = null,
+    val pendingImportUris: List<Uri> = emptyList(),
+    val pendingImportFileNames: List<String> = emptyList(),
+    val importOptions: ImportOptions = ImportOptions(),
+    val modelImportProgress: ModelImportProgress = ModelImportProgress(),
+    val lastImportReport: ImportReport? = null
 ) {
     val workspaceMode: WorkspaceMode get() = scene.editState.workspaceMode
     val isEditMode: Boolean get() = scene.editState.isEditMode
@@ -125,6 +196,7 @@ class StudioViewModel : ViewModel() {
     private val sessionService = ViewportSessionService(commandBus)
     val projectFileService: ProjectFileService = StudioRuntimeRegistry.projectFileService
     val modRepository: ModRepository = StudioRuntimeRegistry.modRepository
+    val scriptRepository: ScriptRepository = StudioRuntimeRegistry.scriptRepository
 
     // Retained full .pblend JSON snapshot inside ViewModel so even if WebView is ever recreated
     // across extreme configuration changes, the active 3D scene restores without data loss.
@@ -154,6 +226,7 @@ class StudioViewModel : ViewModel() {
         observeRepositoryState()
         observeMcpRuntime()
         observeModRepository()
+        observeScriptRepository()
     }
 
     private fun observeCommandBus() {
@@ -276,6 +349,50 @@ class StudioViewModel : ViewModel() {
                     is EngineEvent.AnimationTick -> {
                         repository.updateAnimationTimeline(event.timelineJson)
                     }
+
+                    is EngineEvent.ScriptLog -> {
+                        val entry = ScriptLogEntry(
+                            scriptId = event.scriptId,
+                            level = event.level,
+                            message = event.message,
+                            timestampMs = event.timestampMs
+                        )
+                        _uiState.update { state ->
+                            val updatedLogs = (state.scriptEditor.consoleLogs + entry).takeLast(120)
+                            state.copy(
+                                scriptEditor = state.scriptEditor.copy(
+                                    consoleLogs = updatedLogs,
+                                    lastError = if (event.level == "error") event.message else state.scriptEditor.lastError
+                                )
+                            )
+                        }
+                    }
+
+                    is EngineEvent.ScriptStateChanged -> {
+                        val arr = event.payloadJson.optJSONArray("activeScripts")
+                        val activeList = buildList {
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.optJSONObject(i) ?: continue
+                                    add(
+                                        ActiveScriptStatus(
+                                            scriptId = o.optString("scriptId"),
+                                            name = o.optString("name", o.optString("scriptId")),
+                                            running = o.optBoolean("running", false),
+                                            createdObjectCount = o.optInt("createdObjectCount", 0),
+                                            createdEmitterCount = o.optInt("createdEmitterCount", 0),
+                                            lastError = if (o.isNull("lastError")) null else o.optString("lastError").ifBlank { null }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                scriptEditor = state.scriptEditor.copy(activeScripts = activeList)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -346,6 +463,16 @@ class StudioViewModel : ViewModel() {
         }
     }
 
+    private fun observeScriptRepository() {
+        viewModelScope.launch {
+            scriptRepository.savedScripts.collect { saved ->
+                _uiState.update { state ->
+                    state.copy(scriptEditor = state.scriptEditor.copy(savedScripts = saved))
+                }
+            }
+        }
+    }
+
     // ==================== DYNAMIC MOD SYSTEM & SIMULATION ====================
 
     fun initializeMods(context: Context) {
@@ -353,6 +480,9 @@ class StudioViewModel : ViewModel() {
         modsInitialized = true
         val appContext = context.applicationContext
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                scriptRepository.refresh(appContext)
+            }
             modRepository.refreshInstalledMods(appContext)
             if (commandBus.isEngineReady.value) {
                 loadEnabledModsIntoEngine()
@@ -748,8 +878,69 @@ class StudioViewModel : ViewModel() {
 
     fun updateMaterial(objectId: String, material: MaterialPbr) {
         viewModelScope.launch {
-            val res = sessionService.updateMaterial(objectId, material)
+            val scene = _uiState.value.scene
+            val selectedMeshIds = scene.selectedIds.filter { id ->
+                scene.objects.firstOrNull { it.id == id }?.primitiveType?.isMesh == true
+            }
+            val targetIds = if (selectedMeshIds.size > 1 && selectedMeshIds.contains(objectId)) {
+                selectedMeshIds
+            } else null
+            val res = sessionService.updateMaterial(objectId, material, targetIds)
             if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun applyBuiltInMaterialPreset(presetId: String) {
+        viewModelScope.launch {
+            val scene = _uiState.value.scene
+            val meshIds = scene.selectedIds.filter { id ->
+                scene.objects.firstOrNull { it.id == id }?.primitiveType?.isMesh == true
+            }.ifEmpty {
+                listOfNotNull(scene.activeObject?.takeIf { it.primitiveType.isMesh }?.id)
+            }
+            if (meshIds.isEmpty()) {
+                showNotice("Select a 3D mesh first to apply material preset")
+                return@launch
+            }
+            val res = sessionService.applyBuiltInMaterialPreset(presetId, meshIds)
+            if (res.ok) {
+                val presetName = com.example.data.MaterialPresetCatalog.findById(presetId)?.name ?: presetId
+                val suffix = if (meshIds.size > 1) " (${meshIds.size} meshes)" else ""
+                showNotice("Applied $presetName$suffix")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun configureEnvironment(preset: String?, intensity: Float?) {
+        viewModelScope.launch {
+            val res = sessionService.configureEnvironment(preset, intensity)
+            if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun applySolidifyModifier(
+        objectId: String,
+        thickness: Float = 0.08f,
+        offset: Float = -1.0f,
+        fillRim: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val res = sessionService.applyMeshModifier(
+                objectId = objectId,
+                modifier = "solidify",
+                thickness = thickness,
+                offset = offset,
+                fillRim = fillRim
+            )
+            if (res.ok) {
+                showNotice("Solidify applied (${String.format(java.util.Locale.US, "%.2f", thickness)}m)")
+            } else if (res.error != null) {
                 showNotice(res.error)
             }
         }
@@ -785,6 +976,22 @@ class StudioViewModel : ViewModel() {
     fun notifySideInspectorOpen(open: Boolean) {
         viewModelScope.launch {
             sessionService.setSideInspectorOpen(open)
+        }
+    }
+
+    fun notifyViewportLayout(
+        sideInspectorOpen: Boolean,
+        rightInsetDp: Int,
+        topInsetDp: Int,
+        zenMode: Boolean
+    ) {
+        viewModelScope.launch {
+            sessionService.setViewportLayout(
+                sideInspectorOpen = sideInspectorOpen,
+                rightInsetDp = rightInsetDp,
+                topInsetDp = topInsetDp,
+                zenMode = zenMode
+            )
         }
     }
 
@@ -859,8 +1066,75 @@ class StudioViewModel : ViewModel() {
     }
 
     fun import3DModel(context: Context, uri: Uri) {
-        runFileOperation {
-            projectFileService.importModelFromUri(context, uri)
+        onImportFilesSelected(context, listOf(uri))
+    }
+
+    fun onImportFilesSelected(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val names = projectFileService.resolveDisplayNames(context, uris)
+        _uiState.update {
+            it.copy(
+                showFileSheet = false,
+                pendingImportUris = uris,
+                pendingImportFileNames = names
+            )
+        }
+    }
+
+    fun updateImportOptions(options: ImportOptions) {
+        _uiState.update { it.copy(importOptions = options) }
+    }
+
+    fun dismissImportOptions() {
+        _uiState.update { it.copy(pendingImportUris = emptyList(), pendingImportFileNames = emptyList()) }
+    }
+
+    fun dismissImportReport() {
+        _uiState.update { it.copy(lastImportReport = null) }
+    }
+
+    fun confirmAndRunModelImport(context: Context) {
+        val uris = _uiState.value.pendingImportUris
+        val options = _uiState.value.importOptions
+        if (uris.isEmpty()) return
+
+        _uiState.update {
+            it.copy(
+                pendingImportUris = emptyList(),
+                pendingImportFileNames = emptyList(),
+                isFileBusy = true,
+                modelImportProgress = ModelImportProgress(
+                    active = true,
+                    progress = 0.02f,
+                    stage = "Memulai impor model 3D..."
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            val outcome = projectFileService.importModelFromUris(
+                context = context,
+                uris = uris,
+                options = options
+            ) { progress, stage ->
+                _uiState.update { state ->
+                    state.copy(
+                        modelImportProgress = ModelImportProgress(
+                            active = true,
+                            progress = progress,
+                            stage = stage
+                        )
+                    )
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isFileBusy = false,
+                    modelImportProgress = ModelImportProgress(active = false),
+                    lastImportReport = outcome.report
+                )
+            }
+            showNotice(outcome.message)
         }
     }
 
@@ -1407,6 +1681,39 @@ class StudioViewModel : ViewModel() {
         viewModelScope.launch { sessionService.setShadingMode(mode) }
     }
 
+    fun cycleShadingMode() {
+        val next = when (_uiState.value.scene.shadingMode) {
+            ShadingMode.WIREFRAME -> ShadingMode.SOLID
+            ShadingMode.SOLID -> ShadingMode.MATERIAL_PREVIEW
+            ShadingMode.MATERIAL_PREVIEW -> ShadingMode.WIREFRAME
+        }
+        setShadingMode(next)
+        showNotice("Shading: ${next.label}")
+    }
+
+    fun alignSelectedObjects() {
+        val scene = _uiState.value.scene
+        val selected = scene.objects.filter { it.id in scene.selectedIds && !it.locked }
+        if (selected.size < 2) {
+            showNotice("Select 2+ unlocked objects to align")
+            return
+        }
+        val anchor = scene.activeObject?.takeIf { it.id in scene.selectedIds } ?: selected.first()
+        viewModelScope.launch {
+            selected.forEach { obj ->
+                if (obj.id != anchor.id) {
+                    sessionService.setTransform(
+                        objectId = obj.id,
+                        position = Vec3(anchor.position.x, obj.position.y, anchor.position.z),
+                        rotationDeg = obj.rotationDeg,
+                        scale = obj.scale
+                    )
+                }
+            }
+            showNotice("Aligned ${selected.size} objects to '${anchor.name}' XZ")
+        }
+    }
+
     fun setTransformTool(tool: TransformTool) {
         _uiState.update { it.copy(activeEditOpBar = EditOpBarMode.NONE) }
         viewModelScope.launch { sessionService.setTransformTool(tool) }
@@ -1562,18 +1869,141 @@ class StudioViewModel : ViewModel() {
         }
     }
 
+    fun toggleMainTab(tab: StudioMainTab) {
+        _uiState.update { current ->
+            val closing = current.activeMainTab == tab
+            val nextTab = if (closing) null else tab
+            val smartInspectSub = if (nextTab == StudioMainTab.INSPECT) {
+                resolveDefaultInspectSubTab(current.scene.activeObject, current.inspectSubTab)
+            } else {
+                current.inspectSubTab
+            }
+            current.copy(
+                activeMainTab = nextTab,
+                inspectSubTab = smartInspectSub,
+                isDrawerExpanded = nextTab != null,
+                isZenMode = false,
+                scriptEditor = current.scriptEditor.copy(
+                    isOpen = nextTab == StudioMainTab.SCRIPT,
+                    isFullscreen = if (nextTab == StudioMainTab.SCRIPT) current.scriptEditor.isFullscreen else false
+                )
+            )
+        }
+    }
+
+    fun openMainTab(tab: StudioMainTab) {
+        _uiState.update { current ->
+            val smartInspectSub = if (tab == StudioMainTab.INSPECT) {
+                resolveDefaultInspectSubTab(current.scene.activeObject, current.inspectSubTab)
+            } else {
+                current.inspectSubTab
+            }
+            current.copy(
+                activeMainTab = tab,
+                inspectSubTab = smartInspectSub,
+                isDrawerExpanded = true,
+                isZenMode = false,
+                scriptEditor = current.scriptEditor.copy(
+                    isOpen = tab == StudioMainTab.SCRIPT,
+                    isFullscreen = if (tab == StudioMainTab.SCRIPT) current.scriptEditor.isFullscreen else false
+                )
+            )
+        }
+    }
+
+    fun closeActivePanel() {
+        _uiState.update { current ->
+            current.copy(
+                activeMainTab = null,
+                isDrawerExpanded = false,
+                scriptEditor = current.scriptEditor.copy(isOpen = false, isFullscreen = false)
+            )
+        }
+    }
+
+    fun selectInspectSubTab(subTab: InspectSubTab) {
+        _uiState.update { it.copy(inspectSubTab = subTab) }
+    }
+
+    fun selectFxSubTab(subTab: FxSubTab) {
+        _uiState.update { it.copy(fxSubTab = subTab) }
+    }
+
+    fun setPortraitSheetFraction(fraction: Float) {
+        _uiState.update { it.copy(portraitSheetFraction = fraction.coerceIn(0.36f, 0.86f)) }
+    }
+
+    fun toggleZenMode() {
+        _uiState.update { current ->
+            val nextZen = !current.isZenMode
+            current.copy(
+                isZenMode = nextZen,
+                activeMainTab = if (nextZen) null else current.activeMainTab,
+                isDrawerExpanded = if (nextZen) false else current.isDrawerExpanded,
+                isTimelineExpanded = if (nextZen) false else current.isTimelineExpanded,
+                scriptEditor = if (nextZen) current.scriptEditor.copy(isOpen = false, isFullscreen = false) else current.scriptEditor
+            )
+        }
+    }
+
+    fun exitZenMode() {
+        _uiState.update { it.copy(isZenMode = false) }
+    }
+
+    private fun resolveDefaultInspectSubTab(active: SceneObject?, current: InspectSubTab): InspectSubTab {
+        return when {
+            active == null -> if (current == InspectSubTab.PARTICLE) InspectSubTab.TRANSFORM else current
+            active.primitiveType.isParticleEmitter -> InspectSubTab.PARTICLE
+            active.primitiveType.isPhysicsFluidHelper -> InspectSubTab.PHYSICS
+            active.primitiveType.isLight -> InspectSubTab.TRANSFORM
+            current == InspectSubTab.PARTICLE -> InspectSubTab.TRANSFORM
+            else -> current
+        }
+    }
+
     fun toggleDrawerExpanded() {
-        _uiState.update { it.copy(isDrawerExpanded = !it.isDrawerExpanded) }
+        _uiState.update { current ->
+            val nextOpen = current.activeMainTab == null
+            current.copy(
+                isDrawerExpanded = nextOpen,
+                activeMainTab = if (nextOpen) StudioMainTab.INSPECT else null
+            )
+        }
     }
 
     fun setDrawerExpanded(expanded: Boolean) {
-        _uiState.update { it.copy(isDrawerExpanded = expanded) }
+        _uiState.update { current ->
+            current.copy(
+                isDrawerExpanded = expanded,
+                activeMainTab = if (expanded) (current.activeMainTab ?: StudioMainTab.INSPECT) else null
+            )
+        }
     }
 
     fun selectInspectorTab(tab: InspectorTab, expandIfCollapsed: Boolean = true) {
+        val mappedMain = when (tab) {
+            InspectorTab.OUTLINER -> StudioMainTab.SCENE
+            InspectorTab.PROPERTIES, InspectorTab.MATERIAL, InspectorTab.PARTICLE, InspectorTab.PHYSICS -> StudioMainTab.INSPECT
+            InspectorTab.VFX_ANIM, InspectorTab.MOD_TOOLS, InspectorTab.MODS -> StudioMainTab.FX
+        }
+        val mappedInspect = when (tab) {
+            InspectorTab.PROPERTIES -> InspectSubTab.TRANSFORM
+            InspectorTab.MATERIAL -> InspectSubTab.MATERIAL
+            InspectorTab.PARTICLE -> InspectSubTab.PARTICLE
+            InspectorTab.PHYSICS -> InspectSubTab.PHYSICS
+            else -> _uiState.value.inspectSubTab
+        }
+        val mappedFx = when (tab) {
+            InspectorTab.VFX_ANIM -> FxSubTab.VFX
+            InspectorTab.MOD_TOOLS, InspectorTab.MODS -> FxSubTab.MODS
+            else -> _uiState.value.fxSubTab
+        }
         _uiState.update { current ->
             current.copy(
                 activeInspectorTab = tab,
+                activeMainTab = if (expandIfCollapsed) mappedMain else current.activeMainTab,
+                inspectSubTab = mappedInspect,
+                fxSubTab = mappedFx,
                 isDrawerExpanded = if (expandIfCollapsed) true else current.isDrawerExpanded
             )
         }
@@ -1596,11 +2026,16 @@ class StudioViewModel : ViewModel() {
     }
 
     fun openMcpDialog() {
-        _uiState.update { it.copy(showMcpDialog = true) }
+        openMainTab(StudioMainTab.MCP)
     }
 
     fun dismissMcpDialog() {
-        _uiState.update { it.copy(showMcpDialog = false) }
+        _uiState.update {
+            it.copy(
+                showMcpDialog = false,
+                activeMainTab = if (it.activeMainTab == StudioMainTab.MCP) null else it.activeMainTab
+            )
+        }
     }
 
     fun requestRename(obj: SceneObject) {
@@ -1617,6 +2052,628 @@ class StudioViewModel : ViewModel() {
 
     fun dismissParentDialog() {
         _uiState.update { it.copy(parentTarget = null) }
+    }
+
+    // ==================== PARTICLE EMITTER ACTIONS ====================
+
+    fun openCustomParticleBuilder() {
+        _uiState.update { it.copy(showAddPrimitiveSheet = false, showCustomParticleDialog = true) }
+    }
+
+    fun dismissCustomParticleBuilder() {
+        _uiState.update { it.copy(showCustomParticleDialog = false) }
+    }
+
+    fun addCustomParticleEmitter(displayName: String, config: ParticleEmitterConfig) {
+        _uiState.update {
+            it.copy(
+                showCustomParticleDialog = false,
+                showAddPrimitiveSheet = false
+            )
+        }
+        viewModelScope.launch {
+            val res = sessionService.createParticleEmitter(
+                preset = "custom",
+                name = displayName.trim().ifBlank { null },
+                config = config.copy(preset = "custom").toJson()
+            )
+            if (res.ok) {
+                _uiState.update {
+                    it.copy(
+                        activeInspectorTab = InspectorTab.PARTICLE,
+                        activeMainTab = StudioMainTab.INSPECT,
+                        inspectSubTab = InspectSubTab.PARTICLE,
+                        isDrawerExpanded = true
+                    )
+                }
+                val label = displayName.trim().ifBlank { "Custom Particle" }
+                showNotice("Created '$label'")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun addParticleEmitter(preset: String = "fire", displayName: String? = null) {
+        if (preset == "custom") {
+            openCustomParticleBuilder()
+            return
+        }
+        _uiState.update { it.copy(showAddPrimitiveSheet = false) }
+        viewModelScope.launch {
+            val res = sessionService.createParticleEmitter(
+                preset = preset,
+                name = displayName
+            )
+            if (res.ok) {
+                _uiState.update {
+                    it.copy(
+                        activeInspectorTab = InspectorTab.PARTICLE,
+                        activeMainTab = StudioMainTab.INSPECT,
+                        inspectSubTab = InspectSubTab.PARTICLE,
+                        isDrawerExpanded = true
+                    )
+                }
+                val label = ParticleEmitterConfig.PRESETS.firstOrNull { it.first == preset }?.second ?: "Custom"
+                showNotice("Added $label Particle Emitter")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun updateParticleEmitterConfig(emitterId: String, config: ParticleEmitterConfig) {
+        viewModelScope.launch {
+            val res = sessionService.updateParticleEmitter(emitterId, config.toJson())
+            if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun applyParticlePreset(emitterId: String, preset: String) {
+        viewModelScope.launch {
+            val res = sessionService.updateParticleEmitter(
+                emitterId,
+                JSONObject().put("preset", preset)
+            )
+            if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun triggerParticleBurst(emitterId: String, count: Int? = null) {
+        viewModelScope.launch {
+            val res = sessionService.triggerParticleBurst(emitterId, count)
+            if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun resetParticleEmitter(emitterId: String) {
+        viewModelScope.launch {
+            val res = sessionService.resetParticleEmitter(emitterId)
+            if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    // ==================== IN-APP SCRIPTING ACTIONS ====================
+
+    fun openScriptEditor() {
+        openMainTab(StudioMainTab.SCRIPT)
+    }
+
+    fun closeScriptEditor() {
+        _uiState.update {
+            it.copy(
+                activeMainTab = if (it.activeMainTab == StudioMainTab.SCRIPT) null else it.activeMainTab,
+                isDrawerExpanded = if (it.activeMainTab == StudioMainTab.SCRIPT) false else it.isDrawerExpanded,
+                scriptEditor = it.scriptEditor.copy(isOpen = false, isFullscreen = false)
+            )
+        }
+    }
+
+    fun toggleScriptEditorFullscreen() {
+        _uiState.update {
+            it.copy(scriptEditor = it.scriptEditor.copy(isFullscreen = !it.scriptEditor.isFullscreen))
+        }
+    }
+
+    fun updateScriptCode(newCode: String) {
+        _uiState.update {
+            it.copy(scriptEditor = it.scriptEditor.copy(code = newCode))
+        }
+    }
+
+    fun updateScriptName(newName: String) {
+        _uiState.update {
+            it.copy(scriptEditor = it.scriptEditor.copy(scriptName = newName))
+        }
+    }
+
+    fun setScriptReplacePrevious(replace: Boolean) {
+        _uiState.update {
+            it.copy(scriptEditor = it.scriptEditor.copy(replacePrevious = replace))
+        }
+    }
+
+    fun setScriptAutoRunOnLoad(autoRun: Boolean) {
+        _uiState.update {
+            it.copy(scriptEditor = it.scriptEditor.copy(autoRunOnLoad = autoRun))
+        }
+    }
+
+    fun loadScriptTemplate(templateId: String) {
+        val tpl = ScriptingApiDocs.BUILTIN_TEMPLATES.firstOrNull { it.id == templateId } ?: return
+        _uiState.update {
+            it.copy(
+                scriptEditor = it.scriptEditor.copy(
+                    scriptId = tpl.id,
+                    scriptName = tpl.name,
+                    code = tpl.code,
+                    lastError = null
+                )
+            )
+        }
+        showNotice("Loaded template: ${tpl.name}")
+    }
+
+    fun loadSavedScript(entry: SavedScriptEntry) {
+        _uiState.update {
+            it.copy(
+                scriptEditor = it.scriptEditor.copy(
+                    scriptId = entry.id,
+                    scriptName = entry.name,
+                    code = entry.code,
+                    autoRunOnLoad = entry.autoRunOnLoad,
+                    lastError = null
+                )
+            )
+        }
+        showNotice("Loaded script: ${entry.name}")
+    }
+
+    fun runCurrentScript() {
+        val editor = _uiState.value.scriptEditor
+        if (editor.code.isBlank()) {
+            showNotice("Script is empty")
+            return
+        }
+        _uiState.update {
+            it.copy(scriptEditor = it.scriptEditor.copy(isExecuting = true, lastError = null))
+        }
+        viewModelScope.launch {
+            val res = sessionService.runScript(
+                code = editor.code,
+                scriptId = editor.scriptId.ifBlank { "default_script" },
+                name = editor.scriptName.ifBlank { editor.scriptId },
+                replacePrevious = editor.replacePrevious,
+                saveToProject = true,
+                autoRunOnLoad = editor.autoRunOnLoad
+            )
+            val execMs = res.result.optDouble("executionTimeMs", 0.0)
+            val errMsg = if (!res.ok) res.error
+            else if (res.result.has("error") && !res.result.isNull("error")) res.result.optString("error").ifBlank { null }
+            else null
+
+            _uiState.update { state ->
+                state.copy(
+                    scriptEditor = state.scriptEditor.copy(
+                        isExecuting = false,
+                        lastExecutionMs = execMs,
+                        lastError = errMsg
+                    )
+                )
+            }
+            if (errMsg != null) {
+                showNotice("Script error: $errMsg")
+            } else {
+                val objCount = res.result.optJSONArray("createdObjectIds")?.length() ?: 0
+                showNotice("Script ran in ${String.format(java.util.Locale.US, "%.1f", execMs)}ms ($objCount obj)")
+            }
+        }
+    }
+
+    fun stopCurrentScript(removeObjects: Boolean = true) {
+        val id = _uiState.value.scriptEditor.scriptId.ifBlank { "default_script" }
+        viewModelScope.launch {
+            val res = sessionService.stopScript(id, removeObjects)
+            if (res.ok) {
+                showNotice("Stopped script '$id'")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun stopAllScripts(removeObjects: Boolean = true) {
+        viewModelScope.launch {
+            val res = sessionService.stopAllScripts(removeObjects)
+            if (res.ok) {
+                showNotice("Stopped all active scripts")
+            } else if (res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun saveCurrentScript(context: Context) {
+        val editor = _uiState.value.scriptEditor
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    scriptRepository.saveScript(
+                        context = appContext,
+                        rawId = editor.scriptId.ifBlank { editor.scriptName },
+                        name = editor.scriptName.ifBlank { "Untitled Script" },
+                        code = editor.code,
+                        autoRunOnLoad = editor.autoRunOnLoad
+                    )
+                }
+            }
+            saved.fold(
+                onSuccess = { entry ->
+                    _uiState.update {
+                        it.copy(
+                            scriptEditor = it.scriptEditor.copy(
+                                scriptId = entry.id,
+                                scriptName = entry.name
+                            )
+                        )
+                    }
+                    sessionService.saveProjectScript(
+                        scriptId = entry.id,
+                        name = entry.name,
+                        code = entry.code,
+                        autoRunOnLoad = entry.autoRunOnLoad
+                    )
+                    showNotice("Saved '${entry.name}' (${entry.id}.js)")
+                },
+                onFailure = { err ->
+                    showNotice("Save failed: ${err.message ?: "Error"}")
+                }
+            )
+        }
+    }
+
+    fun deleteSavedScript(context: Context, scriptId: String) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                scriptRepository.deleteScript(appContext, scriptId)
+            }
+            if (deleted) {
+                showNotice("Deleted saved script '$scriptId'")
+            }
+        }
+    }
+
+    fun clearScriptLogs() {
+        _uiState.update {
+            it.copy(scriptEditor = it.scriptEditor.copy(consoleLogs = emptyList(), lastError = null))
+        }
+    }
+
+    // ==================== UNIFIED PHYSICS & 3D FLUID ====================
+
+    fun togglePhysicsPlayPause() {
+        val nextAction = if (_uiState.value.scene.physics.playing) "pause" else "play"
+        viewModelScope.launch {
+            val res = sessionService.configurePhysicsWorld(JSONObject().put("action", nextAction))
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun stepPhysicsFrame() {
+        viewModelScope.launch {
+            val res = sessionService.configurePhysicsWorld(JSONObject().put("action", "step"))
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun resetPhysicsWorld() {
+        viewModelScope.launch {
+            val res = sessionService.configurePhysicsWorld(JSONObject().put("action", "reset"))
+            if (res.ok) showNotice("Physics & fluid reset to initial state")
+            else if (res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun togglePhysicsDebugColliders() {
+        val next = !_uiState.value.scene.physics.showDebugColliders
+        viewModelScope.launch {
+            val res = sessionService.configurePhysicsWorld(
+                JSONObject()
+                    .put("action", "configure")
+                    .put("showDebugColliders", next)
+            )
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun setPhysicsGravityPreset(preset: String) {
+        viewModelScope.launch {
+            val res = sessionService.configurePhysicsWorld(
+                JSONObject()
+                    .put("action", "configure")
+                    .put("gravityPreset", preset)
+            )
+            if (res.ok) showNotice("Gravity preset: $preset")
+            else if (res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun setPhysicsGroundPlane(enabled: Boolean) {
+        viewModelScope.launch {
+            val res = sessionService.configurePhysicsWorld(
+                JSONObject()
+                    .put("action", "configure")
+                    .put("groundPlane", enabled)
+            )
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun runPhysicsDiagnostics() {
+        viewModelScope.launch {
+            val res = sessionService.queryPhysics("diagnose")
+            if (!res.ok) {
+                showNotice(res.error ?: "Physics diagnostics failed")
+                return@launch
+            }
+            val diag = res.result
+            val issues = diag.optJSONArray("issues")
+            val warnings = diag.optJSONArray("warnings")
+            val summary = buildString {
+                appendLine("Health: ${if (diag.optBoolean("healthy", true)) "OK (No Critical Issues)" else "Attention Needed"}")
+                appendLine("Rigid Bodies: ${diag.optInt("rigidBodyCount", 0)} • Constraints: ${diag.optInt("constraintCount", 0)}")
+                appendLine("Fluid Domains: ${diag.optInt("fluidDomainCount", 0)} • Active Particles: ${diag.optInt("fluidParticleCount", 0)}")
+                if (issues != null && issues.length() > 0) {
+                    appendLine()
+                    appendLine("Issues (${issues.length()}):")
+                    for (i in 0 until issues.length()) {
+                        val item = issues.optJSONObject(i)
+                        if (item != null) {
+                            appendLine("• [${item.optString("severity", "warn")}] ${item.optString("message")}")
+                        } else {
+                            appendLine("• ${issues.optString(i)}")
+                        }
+                    }
+                }
+                if (warnings != null && warnings.length() > 0) {
+                    appendLine()
+                    appendLine("Warnings (${warnings.length()}):")
+                    for (i in 0 until warnings.length()) {
+                        appendLine("• ${warnings.optString(i)}")
+                    }
+                }
+                if ((issues == null || issues.length() == 0) && (warnings == null || warnings.length() == 0)) {
+                    appendLine()
+                    appendLine("All colliders, scales, constraints, and fluid domains passed stability checks.")
+                }
+            }.trim()
+            _uiState.update { it.copy(physicsDiagnosticsReport = summary) }
+        }
+    }
+
+    fun dismissPhysicsDiagnostics() {
+        _uiState.update { it.copy(physicsDiagnosticsReport = null) }
+    }
+
+    fun bakePhysicsAndFluidToTimeline(startFrame: Int = 0, endFrame: Int? = null) {
+        if (_uiState.value.isPhysicsBaking) return
+        val anim = _uiState.value.scene.animation
+        val targetEnd = (endFrame ?: anim.endFrame.coerceIn(30, 180)).coerceAtLeast(startFrame + 10)
+        _uiState.update { it.copy(isPhysicsBaking = true) }
+        viewModelScope.launch {
+            val payload = JSONObject()
+                .put("startFrame", startFrame)
+                .put("endFrame", targetEnd)
+                .put("fps", anim.fps.coerceIn(15, 60))
+                .put("bakeRigidBodies", true)
+                .put("bakeFluid", true)
+            val res = sessionService.bakePhysicsAndFluid(payload)
+            _uiState.update { it.copy(isPhysicsBaking = false) }
+            if (res.ok) {
+                val rb = res.result.optInt("bakedRigidBodies", 0)
+                val ff = res.result.optInt("bakedFluidFrames", 0)
+                showNotice("Baked $rb rigid bodies & $ff fluid frames (0..$targetEnd)")
+            } else {
+                showNotice(res.error ?: "Bake failed")
+            }
+        }
+    }
+
+    fun updateRigidBody(objectId: String, patch: JSONObject) {
+        viewModelScope.launch {
+            val res = sessionService.setRigidBody(objectId, patch)
+            if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            } else {
+                val warn = res.result.optString("warning").ifBlank { null }
+                if (warn != null) showNotice(warn)
+            }
+        }
+    }
+
+    fun addPhysicsConstraint(type: String, bodyAId: String, bodyBId: String, breakForce: Float = 0f) {
+        viewModelScope.launch {
+            val payload = JSONObject()
+                .put("type", type)
+                .put("bodyAId", bodyAId)
+                .put("bodyBId", bodyBId)
+                .put("collideConnected", false)
+            if (breakForce > 0f) payload.put("breakForce", breakForce.toDouble())
+            val res = sessionService.addPhysicsConstraint(payload)
+            if (res.ok) showNotice("Added $type constraint")
+            else showNotice(res.error ?: "Failed to add constraint")
+        }
+    }
+
+    fun removePhysicsConstraint(constraintId: String) {
+        viewModelScope.launch {
+            val res = sessionService.removePhysicsConstraint(constraintId)
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun updateCloth(objectId: String, patch: JSONObject) {
+        viewModelScope.launch {
+            val res = sessionService.setupCloth(objectId, patch)
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun setObjectFluidRole(objectId: String, role: String, patch: JSONObject = JSONObject()) {
+        viewModelScope.launch {
+            val res = sessionService.setFluidRole(objectId, role, patch)
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun updateFluidDomain(domainId: String, patch: JSONObject) {
+        viewModelScope.launch {
+            val payload = JSONObject(patch.toString())
+                .put("action", "update_domain")
+                .put("domainId", domainId)
+            val res = sessionService.setupFluid(payload)
+            if (!res.ok && res.error != null) showNotice(res.error)
+        }
+    }
+
+    fun freezeFluidToMesh(domainId: String) {
+        viewModelScope.launch {
+            val payload = JSONObject()
+                .put("action", "freeze_to_mesh")
+                .put("domainId", domainId)
+            val res = sessionService.setupFluid(payload)
+            if (res.ok) {
+                val meshName = res.result.optString("name", "FrozenLiquid")
+                showNotice("Frozen liquid saved as editable mesh '$meshName'")
+            } else {
+                showNotice(res.error ?: "Freeze failed (run simulation first)")
+            }
+        }
+    }
+
+    fun toggleObjectAsLiquid(objectId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                val res = sessionService.setupFluid(
+                    JSONObject()
+                        .put("action", "make_liquid")
+                        .put("objectId", objectId)
+                )
+                if (res.ok) {
+                    showNotice("Object converted to 3D Liquid (adjustable viscosity & buoyancy)")
+                } else if (res.error != null) {
+                    showNotice(res.error)
+                }
+            } else {
+                val res = sessionService.setFluidRole(objectId, "none", JSONObject())
+                if (res.ok) {
+                    showNotice("Restored solid object")
+                } else if (res.error != null) {
+                    showNotice(res.error)
+                }
+            }
+        }
+    }
+
+    fun updateObjectLiquidProperty(objectId: String, patch: JSONObject) {
+        viewModelScope.launch {
+            val payload = JSONObject(patch.toString())
+                .put("action", "update_liquid")
+                .put("objectId", objectId)
+            val res = sessionService.setupFluid(payload)
+            if (!res.ok && res.error != null) {
+                showNotice(res.error)
+            }
+        }
+    }
+
+    fun fillObjectWithLiquid(objectId: String) {
+        viewModelScope.launch {
+            val payload = JSONObject()
+                .put("action", "add_geometry_volume")
+                .put("objectId", objectId)
+            val res = sessionService.setupFluid(payload)
+            if (res.ok) showNotice("Filled mesh volume with 3D fluid particles")
+            else showNotice(res.error ?: "Failed to fill volume")
+        }
+    }
+
+    fun quickLiquidSetup(preset: String = "water") {
+        dismissAddPrimitiveSheet()
+        viewModelScope.launch {
+            val payload = JSONObject()
+                .put("action", "quick_setup")
+                .put("preset", preset)
+            val res = sessionService.setupFluid(payload)
+            if (res.ok) {
+                selectInspectorTab(InspectorTab.PHYSICS, expandIfCollapsed = true)
+                showNotice("Quick 3D Liquid Setup created (Domain + Inflow + Hollow Glass)")
+            } else {
+                showNotice(res.error ?: "Quick Liquid Setup failed")
+            }
+        }
+    }
+
+    fun addFluidHelperObject(action: String) {
+        dismissAddPrimitiveSheet()
+        viewModelScope.launch {
+            val res = sessionService.setupFluid(JSONObject().put("action", action))
+            if (res.ok) {
+                selectInspectorTab(InspectorTab.PHYSICS, expandIfCollapsed = true)
+                val label = when (action) {
+                    "create_domain" -> "Fluid Domain"
+                    "add_inflow" -> "Fluid Inflow"
+                    "add_outflow" -> "Fluid Outflow"
+                    else -> "Fluid Object"
+                }
+                showNotice("Added $label")
+            } else {
+                showNotice(res.error ?: "Failed to add fluid object")
+            }
+        }
+    }
+
+    fun addForceFieldObject(fieldType: String) {
+        dismissAddPrimitiveSheet()
+        viewModelScope.launch {
+            val payload = JSONObject()
+                .put("mode", "create_force_field")
+                .put("fieldType", fieldType)
+                .put("strength", if (fieldType == "wind") 12.0 else 15.0)
+                .put("radius", 8.0)
+            val res = sessionService.applyPhysicsForce(payload)
+            if (res.ok) {
+                selectInspectorTab(InspectorTab.PHYSICS, expandIfCollapsed = true)
+                showNotice("Added ${fieldType.replaceFirstChar { it.uppercase() }} Force Field")
+            } else {
+                showNotice(res.error ?: "Failed to add force field")
+            }
+        }
+    }
+
+    fun triggerExplosionAtSelected() {
+        val pos = _uiState.value.scene.activeObject?.position ?: Vec3(0f, 1f, 0f)
+        viewModelScope.launch {
+            val payload = JSONObject()
+                .put("mode", "explosion_blast")
+                .put("position", JSONArray().put(pos.x.toDouble()).put(pos.y.toDouble()).put(pos.z.toDouble()))
+                .put("radius", 6.0)
+                .put("strength", 28.0)
+                .put("upwardLift", 6.0)
+            val res = sessionService.applyPhysicsForce(payload)
+            if (res.ok) showNotice("Explosion blast triggered!")
+            else if (res.error != null) showNotice(res.error)
+        }
     }
 
     fun showNotice(message: String) {

@@ -26,14 +26,16 @@ val MonoNumericStyle = TextStyle(
     fontWeight = FontWeight.Medium,
     fontSize = 12.sp,
     lineHeight = 16.sp,
-    letterSpacing = 0.sp
+    letterSpacing = 0.sp,
+    fontFeatureSettings = "tnum"
 )
 
 val MonoMicroStyle = TextStyle(
     fontFamily = JetBrainsMonoFontFamily,
     fontWeight = FontWeight.Normal,
     fontSize = 11.sp,
-    lineHeight = 14.sp
+    lineHeight = 14.sp,
+    fontFeatureSettings = "tnum"
 )
 
 val StudioTypography = Typography(

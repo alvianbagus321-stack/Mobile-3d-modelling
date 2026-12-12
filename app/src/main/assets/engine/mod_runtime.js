@@ -13,6 +13,10 @@ const TEXTURE_PROPS = [
   'clearcoatMap',
   'clearcoatRoughnessMap',
   'transmissionMap',
+  'thicknessMap',
+  'sheenColorMap',
+  'sheenRoughnessMap',
+  'iridescenceMap',
   'specularColorMap'
 ];
 
@@ -27,14 +31,25 @@ export function disposeMaterialDeep(material) {
   }
   for (const prop of TEXTURE_PROPS) {
     const tex = material[prop];
-    if (tex && typeof tex.dispose === 'function' && !tex.userData?.__sharedEnv) {
+    if (
+      tex &&
+      typeof tex.dispose === 'function' &&
+      !tex.userData?.__sharedEnv &&
+      !tex.userData?.__sharedCache
+    ) {
       tex.dispose();
     }
   }
   if (material.uniforms && typeof material.uniforms === 'object') {
     for (const uniform of Object.values(material.uniforms)) {
       const val = uniform && uniform.value;
-      if (val && val.isTexture && typeof val.dispose === 'function' && !val.userData?.__sharedEnv) {
+      if (
+        val &&
+        val.isTexture &&
+        typeof val.dispose === 'function' &&
+        !val.userData?.__sharedEnv &&
+        !val.userData?.__sharedCache
+      ) {
         val.dispose();
       }
     }

@@ -410,6 +410,7 @@ private fun LightPropertiesSection(
 ) {
     var intensity by remember(objectId, light.intensity) { mutableFloatStateOf(light.intensity) }
     var distance by remember(objectId, light.distance) { mutableFloatStateOf(light.distance) }
+    var decay by remember(objectId, light.decay) { mutableFloatStateOf(light.decay) }
 
     Surface(
         color = SurfaceElevated.copy(alpha = 0.72f),
@@ -442,7 +443,7 @@ private fun LightPropertiesSection(
             PbrSliderRow(
                 label = "Intensity",
                 value = intensity,
-                range = 0f..10f,
+                range = if (isPointLight) 0f..80f else 0f..20f,
                 accent = Color(0xFFFACC15),
                 testTag = "light_intensity_slider",
                 onValueChange = { intensity = it },
@@ -453,11 +454,20 @@ private fun LightPropertiesSection(
                 PbrSliderRow(
                     label = "Range (Distance)",
                     value = distance,
-                    range = 2f..60f,
+                    range = 2f..80f,
                     accent = StudioCyan,
                     testTag = "light_distance_slider",
                     onValueChange = { distance = it },
                     onCommit = { onUpdateLight(objectId, light.copy(distance = distance)) }
+                )
+                PbrSliderRow(
+                    label = "Falloff (Decay)",
+                    value = decay,
+                    range = 0f..3f,
+                    accent = BlenderOrange,
+                    testTag = "light_decay_slider",
+                    onValueChange = { decay = it },
+                    onCommit = { onUpdateLight(objectId, light.copy(decay = decay)) }
                 )
             }
 

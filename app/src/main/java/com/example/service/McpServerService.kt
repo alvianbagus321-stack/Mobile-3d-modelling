@@ -91,11 +91,13 @@ class McpServerService : Service() {
             commandBus = StudioRuntimeRegistry.commandBus,
             projectFileService = StudioRuntimeRegistry.projectFileService,
             modRepository = StudioRuntimeRegistry.modRepository,
-            exportFileManager = exportFileManager
+            exportFileManager = exportFileManager,
+            scriptRepository = StudioRuntimeRegistry.scriptRepository
         )
         protocolHandler = McpProtocolHandler(executor)
         serviceScope.launch {
             StudioRuntimeRegistry.modRepository.ensureInitialized(applicationContext)
+            StudioRuntimeRegistry.scriptRepository.refresh(applicationContext)
         }
         ensureNotificationChannel()
     }

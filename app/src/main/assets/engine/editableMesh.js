@@ -233,7 +233,12 @@ export class EditableMesh {
     for (let fi = 0; fi < this.faces.length; fi++) {
       const face = this.faces[fi];
       if (!face || face.length < 3) continue;
-      const flatNormal = this.shadeSmooth ? null : this.getFaceNormal(fi);
+      const faceNormal = this.getFaceNormal(fi);
+      const ax = Math.abs(faceNormal.x);
+      const ay = Math.abs(faceNormal.y);
+      const az = Math.abs(faceNormal.z);
+      // Triplanar box projection axes based on dominant face normal
+      const projAxis = (ay >= ax && ay >= az) ? 'y' : (ax >= az ? 'x' : 'z');
 
       const v0 = this.vertices[face[0]];
       if (!v0) continue;
@@ -251,9 +256,15 @@ export class EditableMesh {
 
         for (const item of triVerts) {
           positions.push(item.v.x, item.v.y, item.v.z);
-          const n = this.shadeSmooth ? smoothNormals[item.idx] : flatNormal;
+          const n = this.shadeSmooth ? smoothNormals[item.idx] : faceNormal;
           normals.push(n.x, n.y, n.z);
-          uvs.push(item.v.x * 0.5 + 0.5, item.v.z * 0.5 + 0.5);
+          if (projAxis === 'y') {
+            uvs.push(item.v.x * 0.5 + 0.5, item.v.z * 0.5 + 0.5);
+          } else if (projAxis === 'x') {
+            uvs.push(item.v.z * 0.5 + 0.5, item.v.y * 0.5 + 0.5);
+          } else {
+            uvs.push(item.v.x * 0.5 + 0.5, item.v.y * 0.5 + 0.5);
+          }
         }
         triToFace.push(fi);
       }

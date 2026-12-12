@@ -1,5 +1,8 @@
 package com.example
 
+import com.example.data.CommandProtocol
+import com.example.data.MaterialPresetCatalog
+import com.example.data.ParticleEmitterConfig
 import com.example.mcp.ExportEntry
 import com.example.mcp.ExportFileManager
 import com.example.mcp.HttpByteRange
@@ -15,9 +18,12 @@ import com.example.mcp.McpRequestContext
 import com.example.mcp.McpServerState
 import com.example.mcp.McpToolCatalog
 import com.example.mcp.McpToolExecutionResult
+import com.example.mcp.McpToolExecutor
 import com.example.mcp.McpToolSchemas
 import com.example.mods.ModMcpToolSchema
 import com.example.mods.ModZipValidator
+import com.example.scripting.ScriptRepository
+import com.example.scripting.ScriptingApiDocs
 import com.example.service.VideoResolution
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -154,9 +160,13 @@ class McpAndModSecurityTest {
             "create_vfx_emitter", "create_vfx_beam_or_trail", "trigger_camera_and_screen_fx",
             "spawn_vfx_preset", "capture_animation_storyboard", "export_animation",
             "merge_and_boolean_objects", "cut_and_slice_mesh", "separate_mesh",
-            "export_asset", "list_exported_files", "download_exported_file", "delete_exported_file"
+            "export_asset", "list_exported_files", "download_exported_file", "delete_exported_file",
+            "create_or_update_particle_emitter", "run_script", "manage_scripts", "get_scripting_api_docs",
+            "configure_physics_world", "set_rigid_body", "add_physics_constraint", "apply_physics_force",
+            "setup_cloth_simulation", "setup_liquid_simulation", "bake_physics_and_fluid", "physics_query",
+            "list_material_presets", "configure_environment", "apply_modifier", "import_model"
         )
-        assertEquals(33, expectedCore.size)
+        assertEquals(49, expectedCore.size)
         for (coreTool in expectedCore) {
             assertTrue("Expected core tool '$coreTool'", coreTool in names)
         }
@@ -207,6 +217,7 @@ class McpAndModSecurityTest {
             .toSet()
         assertTrue(McpToolSchemas.SCENE_RESOURCE_URI in uris)
         assertTrue(McpToolSchemas.MODS_RESOURCE_URI in uris)
+        assertTrue(McpToolSchemas.SCRIPTING_DOCS_RESOURCE_URI in uris)
 
         val readModsResp = handler.handleRequestBody(
             """{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"mods://installed/json"}}"""
@@ -214,6 +225,16 @@ class McpAndModSecurityTest {
         val contents = readModsResp.body!!["result"]!!.jsonObject["contents"]!!.jsonArray
         assertEquals("mods://installed/json", contents[0].jsonObject["uri"]!!.jsonPrimitive.content)
         assertTrue(contents[0].jsonObject["text"]!!.jsonPrimitive.content.contains("smoke-simulation"))
+
+        val readDocsResp = handler.handleRequestBody(
+            """{"jsonrpc":"2.0","id":31,"method":"resources/read","params":{"uri":"docs://scripting-api/md"}}"""
+        )
+        val docContents = readDocsResp.body!!["result"]!!.jsonObject["contents"]!!.jsonArray
+        assertEquals("docs://scripting-api/md", docContents[0].jsonObject["uri"]!!.jsonPrimitive.content)
+        assertEquals("text/markdown", docContents[0].jsonObject["mimeType"]!!.jsonPrimitive.content)
+        val md = docContents[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(md.contains("studio.particle"))
+        assertTrue(md.contains("studio.onUpdate"))
 
         val unknownUriResp = handler.handleRequestBody(
             """{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"unknown://x"}}"""
@@ -572,6 +593,47 @@ class McpAndModSecurityTest {
             HttpByteRangeResult.Unsatisfiable,
             McpNetworkUtils.parseHttpByteRange("bytes=2000-2500", 1000L)
         )
+    }
+
+    // ==================== 5. PARTICLE EMITTER & IN-APP SCRIPTING DOCS TESTS ====================
+
+    @Test
+    fun scriptingApiDocs_andParticlePresets_coverAllRequiredEntries() {
+        assertEquals(7, ParticleEmitterConfig.PRESETS.size)
+        assertEquals(7, ParticleEmitterConfig.SPRITES.size)
+        assertEquals(6, ParticleEmitterConfig.SHAPES.size)
+        assertEquals(8, ScriptingApiDocs.BUILTIN_TEMPLATES.size)
+        val templateIds = ScriptingApiDocs.BUILTIN_TEMPLATES.map { it.id }.toSet()
+        assertTrue("campfire_sparks" in templateIds)
+        assertTrue("orbital_magic_vortex" in templateIds)
+        assertTrue("procedural_spiral_staircase" in templateIds)
+        assertTrue("floating_wave_grid" in templateIds)
+        assertTrue("fireworks_launcher" in templateIds)
+        assertTrue("pouring_water_into_glass" in templateIds)
+        assertTrue("water_splash_floating_cubes" in templateIds)
+        assertTrue("destructible_tower_explosion" in templateIds)
+        assertTrue(ScriptingApiDocs.MARKDOWN.contains("studio.particle"))
+        assertTrue(ScriptingApiDocs.MARKDOWN.contains("studio.physics"))
+        assertTrue(ScriptingApiDocs.MARKDOWN.contains("studio.fluid"))
+        assertTrue(ScriptingApiDocs.MARKDOWN.contains("studio.onUpdate"))
+    }
+
+    @Test
+    fun materialPresetCatalog_coversAll34PresetsCategoriesAndEnvironments() {
+        assertEquals(34, MaterialPresetCatalog.PRESETS.size)
+        assertEquals(4, MaterialPresetCatalog.ENVIRONMENT_PRESETS.size)
+        val categories = MaterialPresetCatalog.PRESETS.map { it.category }.toSet()
+        assertEquals(setOf("glass", "metal", "wood", "stone", "fabric", "scifi"), categories)
+        assertEquals(34, MaterialPresetCatalog.PRESETS.map { it.id }.toSet().size)
+
+        val diamondMatches = MaterialPresetCatalog.filter(category = "glass", query = "diamond")
+        assertEquals(1, diamondMatches.size)
+        assertEquals("crystal_diamond", diamondMatches.first().id)
+
+        val clearGlass = MaterialPresetCatalog.findById("clear_glass")
+        assertNotNull(clearGlass)
+        assertEquals("glass", clearGlass!!.category)
+        assertEquals("physical", clearGlass.type)
     }
 
     private fun validManifestJson(id: String): String = """

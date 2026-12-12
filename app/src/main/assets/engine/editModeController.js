@@ -69,6 +69,7 @@ export class EditModeController {
     this.edgeHighlightGroup = null;
     this.faceHighlightMesh = null;
     this.loopCutPreviewLines = null;
+    this.knifeMarkerGroup = null;
 
     this.interactiveTool = null; // null | 'loop_cut' | 'knife'
     this.loopCutState = { edgeIndex: -1, axis: 'y', cuts: 1, slide: 0 };
@@ -351,12 +352,14 @@ export class EditModeController {
         if (faceIdx >= 0) {
           const invWorld = worldMat.clone().invert();
           const localPt = hits[0].point.clone().applyMatrix4(invWorld);
-          if (this.knifePendingFace === faceIdx && this.knifePendingPoint) {
+          if (this.knifePendingPoint && this.knifePendingFace >= 0 && this.knifePendingPoint.distanceToSquared(localPt) > 1e-5) {
             const firstPt = this.knifePendingPoint;
+            const firstFace = this.knifePendingFace;
             this.knifePendingPoint = null;
             this.knifePendingFace = -1;
             const splitRes = knifeSplitFace(mesh, rec, {
-              faceIndex: faceIdx,
+              faceIndex: firstFace,
+              faceIndexB: faceIdx,
               pointA: { x: firstPt.x, y: firstPt.y, z: firstPt.z },
               pointB: { x: localPt.x, y: localPt.y, z: localPt.z },
               space: 'local'
@@ -381,7 +384,7 @@ export class EditModeController {
     }
 
     if (this.selectionMode === 'vertex') {
-      const thresholdSq = 28 * 28;
+      const thresholdSq = 34 * 34;
       let bestScore = Infinity;
       const tmp = new THREE.Vector3();
 
@@ -402,7 +405,7 @@ export class EditModeController {
       }
     } else if (this.selectionMode === 'edge') {
       const edges = mesh.getEdges();
-      const thresholdSq = 24 * 24;
+      const thresholdSq = 30 * 30;
       let bestScore = Infinity;
       const pA = new THREE.Vector3();
       const pB = new THREE.Vector3();
@@ -583,7 +586,18 @@ export class EditModeController {
   applyKnifeSplit(options = {}) {
     const rec = this.getActiveRecord();
     if (!rec) return { ok: false, error: 'Not in Edit Mode' };
-    let faceIndex = Number(options.faceIndex ?? options.face_index);
+    const splitOpts = { ...options };
+    if (!splitOpts.pointA && !splitOpts.point_a && !splitOpts.vertexIndices && !splitOpts.vertex_indices) {
+      if (this.selectionMode === 'vertex' && this.selectedIndices.length >= 2) {
+        splitOpts.vertexIndices = [
+          this.selectedIndices[this.selectedIndices.length - 2],
+          this.selectedIndices[this.selectedIndices.length - 1]
+        ];
+      } else if (this.selectionMode === 'face' && this.selectedIndices.length > 1) {
+        splitOpts.faceIndices = [...this.selectedIndices];
+      }
+    }
+    let faceIndex = Number(splitOpts.faceIndex ?? splitOpts.face_index);
     if (!Number.isInteger(faceIndex) || faceIndex < 0) {
       if (this.selectionMode === 'face' && this.selectedIndices.length > 0) {
         faceIndex = this.selectedIndices[0];
@@ -593,7 +607,7 @@ export class EditModeController {
         faceIndex = 0;
       }
     }
-    const res = knifeSplitFace(rec.editableMesh, rec, { ...options, faceIndex });
+    const res = knifeSplitFace(rec.editableMesh, rec, { ...splitOpts, faceIndex });
     if (!res.changed) {
       return { ok: false, error: res.error || 'Knife Split failed' };
     }
@@ -766,6 +780,7 @@ export class EditModeController {
     disposeObj(this.edgeHighlightGroup);
     disposeObj(this.faceHighlightMesh);
     disposeObj(this.loopCutPreviewLines);
+    disposeObj(this.knifeMarkerGroup);
 
     this.cageLines = null;
     this.vertexPointsUnselected = null;
@@ -773,6 +788,7 @@ export class EditModeController {
     this.edgeHighlightGroup = null;
     this.faceHighlightMesh = null;
     this.loopCutPreviewLines = null;
+    this.knifeMarkerGroup = null;
   }
 
   rebuildOverlays() {
@@ -949,6 +965,34 @@ export class EditModeController {
         this.overlayGroup.add(this.loopCutPreviewLines);
       }
     }
+
+    if (this.interactiveTool === 'knife' && this.knifePendingPoint) {
+      const markerGroup = new THREE.Group();
+      const ptGeom = new THREE.BufferGeometry();
+      ptGeom.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute([
+          this.knifePendingPoint.x,
+          this.knifePendingPoint.y,
+          this.knifePendingPoint.z
+        ], 3)
+      );
+      const ptMat = new THREE.PointsMaterial({
+        color: '#22D3EE',
+        map: this.vertexSprite,
+        size: 22,
+        sizeAttenuation: false,
+        transparent: true,
+        alphaTest: 0.2,
+        depthTest: false
+      });
+      const ptObj = new THREE.Points(ptGeom, ptMat);
+      ptObj.renderOrder = 29;
+      ptObj.raycast = () => {};
+      markerGroup.add(ptObj);
+      this.knifeMarkerGroup = markerGroup;
+      this.overlayGroup.add(markerGroup);
+    }
   }
 
   getEditStateSummary() {
@@ -963,7 +1007,9 @@ export class EditModeController {
         edgeCount: 0,
         faceCount: 0,
         shadeSmooth: false,
-        selectionCentroid: null
+        selectionCentroid: null,
+        interactiveTool: null,
+        knifePendingCount: 0
       };
     }
 
@@ -982,7 +1028,9 @@ export class EditModeController {
       shadeSmooth: mesh.shadeSmooth,
       selectionCentroid: centroid
         ? { x: round3(centroid.x), y: round3(centroid.y), z: round3(centroid.z) }
-        : null
+        : null,
+      interactiveTool: this.interactiveTool,
+      knifePendingCount: this.knifePendingPoint ? 1 : 0
     };
   }
 }

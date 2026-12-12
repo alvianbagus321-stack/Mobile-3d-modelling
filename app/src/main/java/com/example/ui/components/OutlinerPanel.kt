@@ -381,6 +381,10 @@ private fun OutlinerRow(
                 tint = when {
                     !node.obj.visible -> TextMuted
                     isActive -> BlenderOrange
+                    node.obj.primitiveType == PrimitiveType.FLUID_DOMAIN || node.obj.primitiveType == PrimitiveType.FLUID_INFLOW -> StudioCyan
+                    node.obj.primitiveType == PrimitiveType.FLUID_OUTFLOW -> DangerRed
+                    node.obj.primitiveType == PrimitiveType.FORCE_FIELD -> Color(0xFFC084FC)
+                    node.obj.primitiveType.isParticleEmitter -> BlenderOrange
                     node.obj.primitiveType.isLight -> Color(0xFFFACC15)
                     node.obj.primitiveType == PrimitiveType.GROUP || node.obj.primitiveType == PrimitiveType.JOINT -> StudioCyan
                     else -> TextSecondary
@@ -398,6 +402,29 @@ private fun OutlinerRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+
+            val simBadge = when {
+                node.obj.fluid != null -> "FL" to StudioCyan
+                node.obj.cloth != null -> "CL" to Color(0xFFA78BFA)
+                node.obj.physics != null -> "RB" to BlenderOrange
+                node.obj.forceField != null -> "FF" to Color(0xFFC084FC)
+                else -> null
+            }
+            if (simBadge != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(simBadge.second.copy(alpha = 0.16f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = simBadge.first,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = simBadge.second
+                    )
+                }
+            }
 
             // Hide / Show Toggle
             Box(

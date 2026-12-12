@@ -6,6 +6,11 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import com.example.data.CommandProtocol
 import com.example.engine.SceneCommandBus
+import com.example.importer.ImportOptions
+import com.example.importer.ImportProgressCallback
+import com.example.importer.ImportReport
+import com.example.importer.ImportedScenePackage
+import com.example.importer.UniversalModelImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -213,77 +218,78 @@ class ProjectFileService(
         }
     }
 
+    data class ModelImportOutcome(
+        val ok: Boolean,
+        val message: String,
+        val report: ImportReport? = null,
+        val importedObjectIds: List<String> = emptyList()
+    )
+
     suspend fun importModelFromUri(context: Context, uri: Uri): FileOperationResult {
-        val displayName = resolveDisplayName(context, uri) ?: "ImportedModel"
-        val lowerName = displayName.lowercase()
+        val outcome = importModelFromUris(context, listOf(uri))
+        return FileOperationResult(outcome.ok, outcome.message)
+    }
 
-        val bytes = withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Cannot read selected 3D file")
-            }
+    suspend fun importModelFromUris(
+        context: Context,
+        uris: List<Uri>,
+        options: ImportOptions = ImportOptions(),
+        onProgress: ImportProgressCallback? = null
+    ): ModelImportOutcome {
+        val pkg = runCatching {
+            UniversalModelImporter.importFromUris(
+                context = context,
+                uris = uris,
+                options = options,
+                onProgress = onProgress
+            )
         }.getOrElse { err ->
-            return FileOperationResult(false, "Import read failed: ${err.message ?: "I/O error"}")
+            return ModelImportOutcome(
+                ok = false,
+                message = "Impor gagal: ${err.message ?: "Format tidak valid atau file rusak"}"
+            )
         }
+        return dispatchImportedPackage(pkg)
+    }
 
-        if (bytes.isEmpty()) {
-            return FileOperationResult(false, "Selected 3D file is empty")
+    suspend fun dispatchImportedPackage(pkg: ImportedScenePackage): ModelImportOutcome {
+        val jsonPayload = withContext(Dispatchers.Default) {
+            JSONObject(pkg.toSceneCommandJson().toString())
         }
-
-        val isGlbMagic = bytes.size >= 4 &&
-            bytes[0] == 'g'.code.toByte() &&
-            bytes[1] == 'l'.code.toByte() &&
-            bytes[2] == 'T'.code.toByte() &&
-            bytes[3] == 'F'.code.toByte()
-
-        val cmdRes = when {
-            lowerName.endsWith(".obj") -> {
-                val objText = bytes.toString(StandardCharsets.UTF_8)
-                val payload = JSONObject()
-                    .put("text", objText)
-                    .put("filename", displayName)
-                commandBus.dispatch(CommandProtocol.IO_IMPORT_OBJ, payload, timeoutMs = IO_TIMEOUT_MS)
-            }
-
-            lowerName.endsWith(".gltf") && !isGlbMagic -> {
-                val gltfText = bytes.toString(StandardCharsets.UTF_8)
-                val payload = JSONObject()
-                    .put("text", gltfText)
-                    .put("filename", displayName)
-                commandBus.dispatch(CommandProtocol.IO_IMPORT_GLTF, payload, timeoutMs = IO_TIMEOUT_MS)
-            }
-
-            lowerName.endsWith(".glb") || isGlbMagic -> {
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val payload = JSONObject()
-                    .put("base64", b64)
-                    .put("filename", displayName)
-                commandBus.dispatch(CommandProtocol.IO_IMPORT_GLTF, payload, timeoutMs = IO_TIMEOUT_MS)
-            }
-
-            else -> {
-                val textHead = bytes.take(256).toByteArray().toString(StandardCharsets.UTF_8).trimStart()
-                if (textHead.startsWith("{")) {
-                    val payload = JSONObject()
-                        .put("text", bytes.toString(StandardCharsets.UTF_8))
-                        .put("filename", displayName)
-                    commandBus.dispatch(CommandProtocol.IO_IMPORT_GLTF, payload, timeoutMs = IO_TIMEOUT_MS)
-                } else {
-                    val payload = JSONObject()
-                        .put("text", bytes.toString(StandardCharsets.UTF_8))
-                        .put("filename", displayName)
-                    commandBus.dispatch(CommandProtocol.IO_IMPORT_OBJ, payload, timeoutMs = IO_TIMEOUT_MS)
+        val cmdRes = commandBus.dispatch(
+            CommandProtocol.IO_IMPORT_NATIVE_MODEL,
+            jsonPayload,
+            timeoutMs = IO_TIMEOUT_MS
+        )
+        if (!cmdRes.ok) {
+            return ModelImportOutcome(
+                ok = false,
+                message = cmdRes.error ?: "Gagal memuat model ke viewport 3D",
+                report = pkg.report
+            )
+        }
+        val idsArr = cmdRes.result.optJSONArray("importedIds")
+        val ids = buildList {
+            if (idsArr != null) {
+                for (i in 0 until idsArr.length()) {
+                    val v = idsArr.optString(i)
+                    if (v.isNotBlank()) add(v)
                 }
             }
         }
-
-        return if (cmdRes.ok) {
-            val meshCount = cmdRes.result.optInt("meshCount", 1)
-            FileOperationResult(true, "Imported $displayName ($meshCount mesh)")
-        } else {
-            FileOperationResult(false, cmdRes.error ?: "Unsupported or malformed 3D model file")
-        }
+        val warningSuffix = if (pkg.report.warnings.isNotEmpty()) {
+            " (${pkg.report.warnings.size} peringatan)"
+        } else ""
+        return ModelImportOutcome(
+            ok = true,
+            message = "Impor ${pkg.report.sourceName} berhasil: ${pkg.report.objectCount} objek, ${pkg.report.totalTriangles} tri$warningSuffix",
+            report = pkg.report,
+            importedObjectIds = ids
+        )
     }
+
+    fun resolveDisplayNames(context: Context, uris: List<Uri>): List<String> =
+        uris.map { resolveDisplayName(context, it) ?: "Model3D" }
 
     /**
      * Self-service AI export entry point writing directly into ExportFileManager (`mcp_exports/`)

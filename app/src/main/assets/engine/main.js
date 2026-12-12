@@ -9,11 +9,17 @@ import { ModRuntime } from './mod_runtime.js';
 import { ViewportVisionInspector } from './visionInspector.js';
 import { AnimationEngine } from './animation_engine.js';
 import { VfxEngine } from './vfx_engine.js';
+import { ParticleSystemManager } from './particle_system.js';
+import { ScriptRuntime } from './script_runtime.js';
+import { ClothSolver } from './cloth_solver.js';
+import { FluidEngine } from './fluid_engine.js';
+import { PhysicsEngine } from './physics_engine.js';
 import {
   joinObjects,
   csgBoolean,
   bisectMesh,
-  separateMesh
+  separateMesh,
+  applyModifierToObject
 } from './mesh_ops_cut_merge.js';
 
 const canvas = document.getElementById('webgl-canvas');
@@ -26,7 +32,7 @@ const renderer = new THREE.WebGLRenderer({
   alpha: true,
   preserveDrawingBuffer: true
 });
-renderer.setClearColor(0x181b21, 1);
+renderer.setClearColor(0x0b0d11, 1);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -34,6 +40,9 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+if ('transmissionResolutionScale' in renderer) {
+  renderer.transmissionResolutionScale = 0.5;
+}
 
 const scene = new THREE.Scene();
 
@@ -133,7 +142,36 @@ const vfxEngine = new VfxEngine({
   animationEngine
 });
 
-sceneManager.attachEngines(animationEngine, vfxEngine);
+const particleSystemManager = new ParticleSystemManager(sceneManager);
+
+const clothSolver = new ClothSolver(sceneManager);
+const fluidEngine = new FluidEngine({
+  scene,
+  sceneManager,
+  onSceneMutated: () => emitSceneStateChanged()
+});
+const physicsEngine = new PhysicsEngine({
+  scene,
+  sceneManager,
+  animationEngine,
+  clothSolver,
+  fluidEngine,
+  emitEvent: (name, payload) => emitEngineEvent(name, payload),
+  onSceneMutated: () => emitSceneStateChanged()
+});
+fluidEngine.attachPhysicsEngine(physicsEngine);
+
+sceneManager.attachEngines(animationEngine, vfxEngine, particleSystemManager, physicsEngine, fluidEngine);
+
+const scriptRuntime = new ScriptRuntime({
+  sceneManager,
+  particleManager: particleSystemManager,
+  physicsEngine,
+  fluidEngine,
+  clothSolver,
+  executeCommand: (cmd, payload) => executeSingleCommand(cmd, payload),
+  emitEvent: (name, payload) => emitEngineEvent(name, payload)
+});
 
 const visionInspector = new ViewportVisionInspector({
   scene,
@@ -145,6 +183,7 @@ const visionInspector = new ViewportVisionInspector({
   transformControls,
   animationEngine,
   vfxEngine,
+  fluidEngine,
   getCameraContext: () => ({
     cameraProjection,
     activeCamera,
@@ -278,6 +317,7 @@ transformControls.addEventListener('dragging-changed', (event) => {
 
   const activeRec = sceneManager.getActiveRecord();
   if (isDragging && activeRec) {
+    physicsEngine.onGizmoDragStart(activeRec.id);
     pendingDragBeforeSnapshot = buildFullUndoSnapshot();
     activeRec.object3d.updateMatrixWorld(true);
     multiDragAnchorStart = {
@@ -296,6 +336,21 @@ transformControls.addEventListener('dragging-changed', (event) => {
         startScale: rec.object3d.scale.clone()
       }));
   } else {
+    if (activeRec) {
+      physicsEngine.onGizmoDragEnd(activeRec.id);
+      if (sceneManager.transformTool === 'scale') {
+        physicsEngine.rebuildCollider(activeRec.id);
+      }
+      fluidEngine.invalidateEffector(activeRec.id);
+      fluidEngine.resyncLiquidSourcesAtRest(activeRec.id);
+    }
+    for (const f of multiDragFollowers) {
+      if (sceneManager.transformTool === 'scale') {
+        physicsEngine.rebuildCollider(f.rec.id);
+      }
+      fluidEngine.invalidateEffector(f.rec.id);
+      fluidEngine.resyncLiquidSourcesAtRest(f.rec.id);
+    }
     multiDragAnchorStart = null;
     multiDragFollowers = [];
     if (pendingDragBeforeSnapshot) {
@@ -322,6 +377,9 @@ transformControls.addEventListener('objectChange', () => {
   }
 
   const activeRec = sceneManager.getActiveRecord();
+  if (activeRec) {
+    physicsEngine.onGizmoDragUpdate(activeRec.id);
+  }
   if (activeRec && multiDragAnchorStart && multiDragFollowers.length > 0) {
     const deltaPos = activeRec.object3d.position.clone().sub(multiDragAnchorStart.pos);
     const invStartQuat = multiDragAnchorStart.quat.clone().invert();
@@ -751,6 +809,7 @@ const UNDOABLE_COMMANDS = new Set([
   'object.delete',
   'object.setParent',
   'material.update',
+  'environment.configure',
   'light.update',
   'edit.extrude',
   'edit.inset',
@@ -766,8 +825,10 @@ const UNDOABLE_COMMANDS = new Set([
   'mesh.boolean',
   'mesh.bisect',
   'mesh.separate',
+  'mesh.applyModifier',
   'io.importGltf',
   'io.importObj',
+  'io.importNativeModel',
   'animation.configureTimeline',
   'animation.setKeyframes',
   'animation.captureCurrentKeyframes',
@@ -779,7 +840,18 @@ const UNDOABLE_COMMANDS = new Set([
   'vfx.triggerScreenFx',
   'vfx.spawnPreset',
   'vfx.updateLayer',
-  'vfx.removeLayer'
+  'vfx.removeLayer',
+  'particle.create',
+  'particle.update',
+  'particle.delete',
+  'script.run',
+  'physics.configureWorld',
+  'physics.setRigidBody',
+  'physics.addConstraint',
+  'physics.removeConstraint',
+  'cloth.setup',
+  'fluid.setup',
+  'fluid.setRole'
 ]);
 
 function resolveBatchPlaceholders(value, lastObjectId, stepObjectIds) {
@@ -811,15 +883,18 @@ function resolveBatchPlaceholders(value, lastObjectId, stepObjectIds) {
 
 function restoreFullUndoSnapshot(snapshot) {
   if (editController.active) editController.exit(false);
+  physicsEngine.setEditModePaused(false);
   sceneManager.restoreSnapshot(snapshot);
   const editMeta = snapshot && snapshot.editState;
   if (editMeta && editMeta.workspaceMode === 'edit' && editMeta.editObjectId) {
     const entered = editController.enter(editMeta.editObjectId);
     if (entered.ok) {
+      physicsEngine.setEditModePaused(true);
       if (editMeta.selectionMode) editController.setSelectionMode(editMeta.selectionMode);
       editController.selectIndices(editMeta.selectedIndices || [], false);
     }
   }
+  physicsEngine.resyncAllFromScene();
   syncTransformGizmoAttachment();
 }
 
@@ -861,10 +936,35 @@ async function executeSingleCommand(command, payload = {}) {
       break;
     }
     case 'material.update': {
-      const targetId = payload.id || sceneManager.activeObjectId;
-      mutated = sceneManager.updateMaterial(targetId, payload);
-      if (!mutated) throw new Error('Select a valid mesh object to edit PBR material');
-      result = { objectId: targetId };
+      const explicitIds = Array.isArray(payload.ids) && payload.ids.length > 0
+        ? payload.ids
+        : (Array.isArray(payload.object_ids) && payload.object_ids.length > 0
+          ? payload.object_ids
+          : (payload.id ? [payload.id] : []));
+      const updatedIds = sceneManager.updateMaterials(explicitIds, payload);
+      if (updatedIds.length === 0) {
+        throw new Error('Select a valid mesh object to edit PBR material');
+      }
+      mutated = true;
+      result = {
+        objectId: updatedIds[updatedIds.length - 1],
+        objectIds: updatedIds,
+        updatedCount: updatedIds.length
+      };
+      break;
+    }
+    case 'material.listPresets': {
+      const presets = sceneManager.listMaterialPresets(payload.category || 'all');
+      result = {
+        count: presets.length,
+        category: payload.category || 'all',
+        presets
+      };
+      break;
+    }
+    case 'environment.configure': {
+      result = sceneManager.configureEnvironment(payload || {});
+      mutated = true;
       break;
     }
     case 'light.update': {
@@ -875,7 +975,11 @@ async function executeSingleCommand(command, payload = {}) {
       break;
     }
     case 'project.exportPblend': {
-      result = ioManager.exportPblend(captureCameraMeta(), visionInspector.exportBookmarks());
+      result = ioManager.exportPblend(
+        captureCameraMeta(),
+        visionInspector.exportBookmarks(),
+        scriptRuntime.exportProjectScripts()
+      );
       break;
     }
     case 'project.loadPblend': {
@@ -885,8 +989,9 @@ async function executeSingleCommand(command, payload = {}) {
         restoreCameraMeta(loaded.camera);
       }
       visionInspector.importBookmarks(loaded.cameraBookmarks || {});
+      scriptRuntime.importProjectScripts(loaded.scripts || [], true);
       syncTransformGizmoAttachment();
-      result = { objectCount: loaded.objectCount };
+      result = { objectCount: loaded.objectCount, scriptCount: (loaded.scripts || []).length };
       break;
     }
     case 'io.exportGlb': {
@@ -923,18 +1028,34 @@ async function executeSingleCommand(command, payload = {}) {
       mutated = true;
       break;
     }
+    case 'io.importNativeModel': {
+      if (editController.active) editController.exit(true);
+      result = ioManager.importNativeModel(payload);
+      if (payload.autoFocusCamera !== false) {
+        frameSelected();
+      }
+      mutated = true;
+      break;
+    }
     case 'workspace.setMode': {
       const mode = payload.mode;
       if (mode === 'edit') {
         const targetId = payload.objectId || sceneManager.activeObjectId;
         const res = editController.enter(targetId);
         if (!res.ok) throw new Error(res.error);
+        physicsEngine.setEditModePaused(true);
         if (payload.selectionMode) {
           editController.setSelectionMode(payload.selectionMode);
         }
         syncTransformGizmoAttachment();
       } else {
+        const prevEditId = editController.editObjectId;
         editController.exit(true);
+        physicsEngine.setEditModePaused(false);
+        if (prevEditId) {
+          physicsEngine.rebuildCollider(prevEditId);
+          fluidEngine.invalidateEffector(prevEditId);
+        }
         syncTransformGizmoAttachment();
       }
       break;
@@ -1051,36 +1172,51 @@ async function executeSingleCommand(command, payload = {}) {
     }
     case 'mesh.join': {
       if (editController.active) editController.exit(true);
+      const tId = payload.targetId || payload.target_id;
       result = joinObjects(
         sceneManager,
-        payload.targetId || payload.target_id,
+        tId,
         payload.operandIds || payload.operand_ids || [],
         payload.deleteOperands ?? payload.delete_operands ?? true,
         payload.mergeDistanceThreshold ?? payload.merge_distance_threshold ?? null
       );
+      if (tId) {
+        physicsEngine.rebuildCollider(tId);
+        fluidEngine.invalidateEffector(tId);
+      }
       mutated = true;
       break;
     }
     case 'mesh.boolean': {
       if (editController.active) editController.exit(true);
+      const tId = payload.targetId || payload.target_id;
       result = csgBoolean(
         sceneManager,
         payload.operation,
-        payload.targetId || payload.target_id,
+        tId,
         payload.operandIds || payload.operand_ids || [],
         payload.deleteOperands ?? payload.delete_operands ?? true,
         payload.mergeDistanceThreshold ?? payload.merge_distance_threshold ?? null
       );
+      if (tId) {
+        physicsEngine.rebuildCollider(tId);
+        fluidEngine.invalidateEffector(tId);
+      }
       mutated = true;
       break;
     }
     case 'mesh.bisect': {
       if (editController.active) editController.exit(true);
+      const objId = payload.objectId || payload.object_id;
       result = bisectMesh(
         sceneManager,
-        payload.objectId || payload.object_id,
+        objId,
         payload
       );
+      if (objId) {
+        physicsEngine.rebuildCollider(objId);
+        fluidEngine.invalidateEffector(objId);
+      }
       mutated = true;
       break;
     }
@@ -1092,6 +1228,17 @@ async function executeSingleCommand(command, payload = {}) {
         editController
       );
       syncTransformGizmoAttachment();
+      mutated = true;
+      break;
+    }
+    case 'mesh.applyModifier': {
+      if (editController.active) editController.exit(true);
+      const objId = payload.objectId || payload.object_id || sceneManager.activeObjectId;
+      result = applyModifierToObject(sceneManager, objId, payload || {});
+      if (objId) {
+        physicsEngine.rebuildCollider(objId);
+        fluidEngine.invalidateEffector(objId);
+      }
       mutated = true;
       break;
     }
@@ -1207,6 +1354,15 @@ async function executeSingleCommand(command, payload = {}) {
     }
     case 'viewport.setLayout': {
       document.body.classList.toggle('side-inspector-open', Boolean(payload.sideInspectorOpen));
+      document.body.classList.toggle('zen-mode', Boolean(payload.zenMode));
+      if (Number.isFinite(Number(payload.rightInsetDp))) {
+        document.documentElement.style.setProperty('--gizmo-right', `${Math.max(10, Math.round(Number(payload.rightInsetDp)))}px`);
+      } else {
+        document.documentElement.style.setProperty('--gizmo-right', payload.sideInspectorOpen ? '368px' : '14px');
+      }
+      if (Number.isFinite(Number(payload.topInsetDp))) {
+        document.documentElement.style.setProperty('--gizmo-top', `${Math.max(52, Math.round(Number(payload.topInsetDp)))}px`);
+      }
       break;
     }
     case 'viewport.captureScreenshot': {
@@ -1290,6 +1446,9 @@ async function executeSingleCommand(command, payload = {}) {
     case 'animation.configureTimeline': {
       result = { timeline: animationEngine.configureTimeline(payload) };
       if (vfxEngine) vfxEngine.evaluateAtFrame(animationEngine.currentFrame, animationEngine.fps);
+      if (fluidEngine && !physicsEngine.playing) {
+        fluidEngine.evaluateAtFrame(animationEngine.currentFrame);
+      }
       mutated = payload.fps !== undefined || payload.startFrame !== undefined || payload.endFrame !== undefined;
       break;
     }
@@ -1327,6 +1486,8 @@ async function executeSingleCommand(command, payload = {}) {
       } else {
         const targetId = payload.object_id || payload.objectId || sceneManager.activeObjectId;
         result = animationEngine.setPivot(targetId, payload.pivot ?? 'bottom_center');
+        if (targetId && physicsEngine) physicsEngine.rebuildCollider(targetId);
+        if (targetId && fluidEngine) fluidEngine.invalidateEffector(targetId);
       }
       mutated = true;
       break;
@@ -1363,6 +1524,188 @@ async function executeSingleCommand(command, payload = {}) {
       if (!ok) throw new Error(`VFX layer '${payload.id || ''}' not found`);
       result = { removedId: payload.id };
       mutated = true;
+      break;
+    }
+    case 'particle.create': {
+      if (editController.active) editController.exit(true);
+      const rawCfg = payload.config || payload.particle || {};
+      const cfgWithPreset = payload.preset ? { ...rawCfg, preset: payload.preset } : rawCfg;
+      const rec = sceneManager.addPrimitive({
+        type: 'particle_emitter',
+        name: payload.name || undefined,
+        position: payload.position || undefined,
+        rotationDeg: payload.rotationDeg || payload.rotation || undefined,
+        scale: payload.scale || undefined,
+        particle: cfgWithPreset,
+        select: payload.select !== false
+      });
+      if (payload.parentId && sceneManager.records.has(payload.parentId)) {
+        sceneManager.setParent(rec.id, payload.parentId);
+      }
+      result = {
+        emitterId: rec.id,
+        objectId: rec.id,
+        name: rec.meta.name,
+        config: rec.meta.particle
+      };
+      mutated = true;
+      break;
+    }
+    case 'particle.update': {
+      const targetId = payload.emitterId || payload.id || sceneManager.activeObjectId;
+      const patch = payload.config || payload.particle || payload;
+      const updated = sceneManager.updateParticleEmitter(targetId, patch);
+      if (!updated) throw new Error(`Particle emitter '${targetId || ''}' not found`);
+      if (payload.name) {
+        sceneManager.renameObject(targetId, payload.name);
+      }
+      if (payload.position || payload.rotationDeg || payload.scale) {
+        sceneManager.setTransform(targetId, payload.position, payload.rotationDeg, payload.scale, 'absolute');
+      }
+      if (payload.parentId !== undefined) {
+        sceneManager.setParent(targetId, payload.parentId || null);
+      }
+      result = {
+        emitterId: targetId,
+        objectId: targetId,
+        config: updated
+      };
+      mutated = true;
+      break;
+    }
+    case 'particle.triggerBurst': {
+      const targetId = payload.emitterId || payload.id || sceneManager.activeObjectId;
+      const spawned = particleSystemManager.triggerBurst(targetId, payload.count);
+      if (spawned === 0 && !particleSystemManager.getEmitter(targetId)) {
+        throw new Error(`Particle emitter '${targetId || ''}' not found`);
+      }
+      result = { emitterId: targetId, spawned };
+      break;
+    }
+    case 'particle.reset': {
+      const targetId = payload.emitterId || payload.id || sceneManager.activeObjectId;
+      const ok = particleSystemManager.resetEmitter(targetId);
+      if (!ok) throw new Error(`Particle emitter '${targetId || ''}' not found`);
+      result = { emitterId: targetId, reset: true };
+      break;
+    }
+    case 'particle.delete': {
+      const targetId = payload.emitterId || payload.id || sceneManager.activeObjectId;
+      const ok = sceneManager.deleteObjects([targetId]);
+      if (!ok) throw new Error(`Particle emitter '${targetId || ''}' not found`);
+      result = { deletedId: targetId };
+      mutated = true;
+      break;
+    }
+    case 'script.run': {
+      if (editController.active) editController.exit(true);
+      result = scriptRuntime.runScript({
+        code: payload.code || '',
+        scriptId: payload.scriptId || payload.script_id || 'default_script',
+        name: payload.name || null,
+        replacePrevious: payload.replacePrevious ?? payload.replace_previous ?? true,
+        saveToProject: Boolean(payload.saveToProject ?? payload.save_to_project ?? false),
+        autoRunOnLoad: Boolean(payload.autoRunOnLoad ?? payload.auto_run_on_load ?? false)
+      });
+      mutated = result.ok && (result.createdObjectIds.length > 0 || result.createdEmitterIds.length > 0);
+      break;
+    }
+    case 'script.stop': {
+      const targetId = payload.scriptId || payload.script_id || 'default_script';
+      const removeObjs = payload.removeCreatedObjects ?? payload.remove_objects ?? true;
+      result = scriptRuntime.stopScript(targetId, Boolean(removeObjs));
+      mutated = result.removedCount > 0;
+      break;
+    }
+    case 'script.stopAll': {
+      const removeObjs = payload.removeCreatedObjects ?? payload.remove_objects ?? true;
+      result = scriptRuntime.stopAll(Boolean(removeObjs));
+      mutated = result.removedCount > 0;
+      break;
+    }
+    case 'script.listActive': {
+      result = scriptRuntime.getStatusSummary();
+      break;
+    }
+    case 'script.saveProject': {
+      const saved = scriptRuntime.saveProjectScript({
+        scriptId: payload.scriptId || payload.script_id,
+        name: payload.name,
+        code: payload.code,
+        autoRunOnLoad: Boolean(payload.autoRunOnLoad ?? payload.auto_run_on_load ?? false)
+      });
+      result = { saved, projectScripts: scriptRuntime.exportProjectScripts() };
+      break;
+    }
+    case 'script.deleteProject': {
+      const removed = scriptRuntime.deleteProjectScript(payload.scriptId || payload.script_id);
+      result = { removed, projectScripts: scriptRuntime.exportProjectScripts() };
+      break;
+    }
+    case 'physics.configureWorld': {
+      result = physicsEngine.configureWorld(payload || {});
+      mutated = !['play', 'pause', 'toggle', 'step', 'reset'].includes(String(payload?.action || '').toLowerCase());
+      break;
+    }
+    case 'physics.setRigidBody': {
+      const targetId = payload.objectId || payload.object_id || sceneManager.activeObjectId;
+      result = physicsEngine.setRigidBody(targetId, payload || {});
+      mutated = true;
+      break;
+    }
+    case 'physics.addConstraint': {
+      result = physicsEngine.addConstraint(payload || {});
+      mutated = true;
+      break;
+    }
+    case 'physics.removeConstraint': {
+      const cid = payload.constraintId || payload.constraint_id || payload.id;
+      const removed = physicsEngine.removeConstraint(cid);
+      result = { ok: removed, constraint_id: cid };
+      mutated = removed;
+      break;
+    }
+    case 'physics.applyForce': {
+      result = physicsEngine.applyForceCommand(payload || {});
+      mutated = String(payload?.mode || '').toLowerCase() === 'create_force_field';
+      break;
+    }
+    case 'cloth.setup': {
+      const targetId = payload.objectId || payload.object_id || sceneManager.activeObjectId;
+      result = clothSolver.setupCloth(targetId, payload || {});
+      mutated = true;
+      break;
+    }
+    case 'fluid.setup': {
+      if (editController.active) editController.exit(true);
+      result = fluidEngine.handleSetupCommand(payload || {});
+      mutated = true;
+      break;
+    }
+    case 'fluid.setRole': {
+      const targetId = payload.objectId || payload.object_id || sceneManager.activeObjectId;
+      result = fluidEngine.setObjectFluidRole(targetId, payload.role || 'none', payload || {});
+      mutated = true;
+      break;
+    }
+    case 'physics.bakeAndFluid': {
+      if (editController.active) editController.exit(true);
+      result = physicsEngine.bakePhysicsAndFluid(payload || {});
+      mutated = true;
+      break;
+    }
+    case 'physics.query': {
+      const qType = String(payload.queryType || payload.query_type || 'diagnose').toLowerCase();
+      if (qType === 'raycast') {
+        result = physicsEngine.raycast(payload.origin, payload.direction, payload.maxDistance ?? payload.max_distance ?? 100);
+      } else if (qType === 'body_telemetry') {
+        const targetId = payload.objectId || payload.object_id || sceneManager.activeObjectId;
+        result = physicsEngine.getBodyTelemetry(targetId);
+      } else if (qType === 'world_status') {
+        result = { ok: true, ...physicsEngine.getWorldSummary() };
+      } else {
+        result = physicsEngine.diagnosePhysicsScene();
+      }
       break;
     }
     default:
@@ -1541,6 +1884,9 @@ function animate(now) {
   const wasPlaying = animationEngine.playing;
   const animAdvanced = animationEngine.advancePlayback(rawDt);
   vfxEngine.evaluateAtFrame(animationEngine.currentFrame, animationEngine.fps);
+  if (animAdvanced && !physicsEngine.playing && fluidEngine.hasBakedCache()) {
+    fluidEngine.evaluateAtFrame(animationEngine.currentFrame);
+  }
 
   if (animAdvanced || (wasPlaying && !animationEngine.playing)) {
     if (!animationEngine.playing || now - lastAnimTickEmitMs >= 66) {
@@ -1549,7 +1895,11 @@ function animate(now) {
     }
   }
 
+  physicsEngine.tick(rawDt);
   modRuntime.tick(rawDt);
+  scriptRuntime.tick(rawDt);
+  particleSystemManager.update(rawDt);
+  sceneManager.updateAnimatedMaterials(rawDt, now * 0.001);
 
   orbitControls.update();
   vfxEngine.renderScene(scene, activeCamera, orbitControls.target);

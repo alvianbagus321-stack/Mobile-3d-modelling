@@ -240,6 +240,18 @@ class SceneCommandBus {
             "animation.tick" -> {
                 _events.tryEmit(EngineEvent.AnimationTick(payload))
             }
+
+            "script.log" -> {
+                val scriptId = payload.optString("scriptId", "default_script")
+                val level = payload.optString("level", "log")
+                val message = payload.optString("message", "")
+                val ts = payload.optLong("timestamp", System.currentTimeMillis())
+                _events.tryEmit(EngineEvent.ScriptLog(scriptId, level, message, ts))
+            }
+
+            "script.stateChanged" -> {
+                _events.tryEmit(EngineEvent.ScriptStateChanged(payload))
+            }
         }
     }
 

@@ -66,9 +66,25 @@
     <string name="tab_outliner">Outliner</string>
     <string name="tab_properties">Properties</string>
     <string name="tab_material">Material</string>
+    <string name="tab_particle">Particle</string>
+    <string name="tab_physics">Physics</string>
     <string name="tab_vfx_anim">VFX &amp; Anim</string>
     <string name="tab_mod_tools">Mod Tools</string>
     <string name="tab_mods">Mods</string>
+    <string name="action_script">Script</string>
+    <string name="add_particle_section_title">Particle Emitters</string>
+    <string name="add_particle_custom">Custom</string>
+    <string name="add_physics_fluid_section_title">Physics &amp; 3D Fluid</string>
+    <string name="add_quick_liquid_setup">Quick Liquid Setup</string>
+    <string name="add_quick_liquid_subtitle">1-Click Domain + Inflow + Hollow Glass</string>
+    <string name="physics_play">Play Physics</string>
+    <string name="physics_pause">Pause Physics</string>
+    <string name="physics_step">Step +1 Frame</string>
+    <string name="physics_reset">Reset Physics</string>
+    <string name="physics_debug_colliders">Toggle Debug Colliders</string>
+    <string name="physics_diagnose">Check Physics Issues</string>
+    <string name="physics_bake">Bake Physics &amp; Fluid</string>
+    <string name="physics_diagnostics_title">Physics Scene Diagnostics</string>
     <string name="timeline_play">Play Timeline</string>
     <string name="timeline_pause">Pause Timeline</string>
     <string name="timeline_stop">Stop &amp; Rewind</string>
@@ -99,6 +115,14 @@
     <string name="material_no_mesh_subtitle">Select a 3D mesh object to edit PBR Material properties</string>
     <string name="material_preview_hint">Switch to Material Preview to see full PBR lighting &amp; reflections</string>
     <string name="action_switch_material_preview">Preview PBR</string>
+    <string name="material_library_title">Material Library (Offline PBR &amp; Shaders)</string>
+    <string name="material_search_hint">Search Material (glass, brick, wood, gold…)</string>
+    <string name="material_no_search_results">No matching materials found</string>
+    <string name="material_env_title">Studio Environment (PMREM Reflections)</string>
+    <string name="material_env_intensity">Environment Intensity</string>
+    <string name="material_solidify_action">Solidify Shell (Glass / Vessel Wall)</string>
+    <string name="material_solidify_thickness">Solidify Wall Thickness</string>
+    <string name="material_physical_section_title">Glass &amp; Physical (Transmission / Clearcoat / Sheen)</string>
     <string name="studio_light_preset">Studio Light Preset</string>
     <string name="action_add_sun_light">+ Sun</string>
     <string name="action_add_point_light">+ Point</string>
@@ -133,4 +157,6 @@
     <string name="cd_visibility_toggle">Toggle object visibility</string>
     <string name="cd_lock_toggle">Toggle object lock</string>
     <string name="cd_object_menu">Object actions</string>
+    <string name="material_solidify_offset">Wall Offset (-1 In / 0 Center / +1 Out)</string>
+    <string name="material_solidify_fill_rim">Fill Boundary Rim</string>
 </resources>

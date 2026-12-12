@@ -13,7 +13,7 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background-color: #14161a;
+  background-color: #0b0d11;
   touch-action: none;
 }
 
@@ -30,25 +30,21 @@ body,
 
 #axis-gizmo-container {
   position: fixed;
-  top: 108px;
-  right: 12px;
-  width: 88px;
-  height: 88px;
+  top: var(--gizmo-top, 92px);
+  right: var(--gizmo-right, 14px);
+  width: 72px;
+  height: 72px;
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 50%, rgba(34, 38, 46, 0.72), rgba(20, 22, 26, 0.42));
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  background: radial-gradient(circle at 50% 50%, rgba(20, 23, 30, 0.55), rgba(11, 13, 17, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.06);
   z-index: 20;
   touch-action: none;
-  transition: top 180ms ease, right 180ms ease;
+  transition: top 180ms ease, right 180ms ease, opacity 180ms ease;
 }
 
-body.edit-mode #axis-gizmo-container {
-  top: 152px;
-}
-
-body.side-inspector-open #axis-gizmo-container {
-  right: 332px;
+body.zen-mode #axis-gizmo-container {
+  opacity: 0;
+  pointer-events: none;
 }
 
 #axis-gizmo-canvas {
@@ -66,4 +62,3 @@ body.side-inspector-open #axis-gizmo-container {
   opacity: 0;
   background: transparent;
 }
-
